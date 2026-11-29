@@ -16,6 +16,7 @@ export const QUALITY = {
         plants: { radius: 55 },
         buildings: { drawDist: 7500, windowDist: 2500 },
         riderShadow: true, shadowMap: 2048,
+        rider: { physical: true, sheen: true, detail: true, segs: 10 },   // rider.js: physical kit with sheen, knit bump and wordmark
         pixelRatio: { max: 1.5, min: 1.0 },   // min is also capped at 0.75 × devicePixelRatio
     },
     medium: {
@@ -25,6 +26,7 @@ export const QUALITY = {
         plants: { radius: 40 },
         buildings: { drawDist: 5500, windowDist: 1000 },
         riderShadow: true, shadowMap: 1536,
+        rider: { physical: true, sheen: false, detail: true, segs: 10 },
         pixelRatio: { max: 1.25, min: 0.85 },
     },
     low: {
@@ -34,6 +36,7 @@ export const QUALITY = {
         plants: { radius: 25 },
         buildings: { drawDist: 4000, windowDist: 450 },
         riderShadow: false, shadowMap: 1024,
+        rider: { physical: false, sheen: false, detail: false, segs: 6 },   // standard materials, no clear coat
         pixelRatio: { max: 1.0, min: 0.75 },
     },
 };
