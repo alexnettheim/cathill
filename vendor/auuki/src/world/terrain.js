@@ -357,9 +357,17 @@ export function buildTerrain({ scene, pack, meta, routeId, route, near, far, gro
     for (let j0 = 0; j0 < near.nz - 1; j0 += CH) for (let i0 = 0; i0 < near.nx - 1; i0 += CH) {
         const i1 = Math.min(i0 + CH, near.nx - 1), j1 = Math.min(j0 + CH, near.nz - 1);
         const cx = near.x0 + (i0 + i1) / 2 * near.sp, cz = near.z0 + (j0 + j1) / 2 * near.sp;
-        const lod = new THREE.LOD(); lod.position.set(cx, 0, cz);
+        // THREE.LOD measures camera distance to the LOD object's position, so it must sit at the chunk's
+        // own height: at y = 0 the camera's altitude (700–2,800 m) would count as distance and nearby
+        // chunks would drop to coarse levels that rise over the carved road.
+        let hs = 0, hn = 0;
+        for (let j = j0; j <= j1; j += 4) for (let i = i0; i <= i1; i += 4) { hs += near.h[j * near.nx + i]; hn++; }
+        const cy = hs / hn;
+        const lod = new THREE.LOD(); lod.position.set(cx, cy, cz);
         [[1, 0], [2, 900], [4, 2400]].forEach(([stride, dist]) => {
-            const m = new THREE.Mesh(gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight, stride > 1 ? benchSafe(stride) : null), nearMat);
+            const g = gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight, stride > 1 ? benchSafe(stride) : null);
+            g.translate(0, -cy, 0);
+            const m = new THREE.Mesh(g, nearMat);
             m.receiveShadow = true; lod.addLevel(m, dist);
         });
         scene.add(lod); chunks.push({ lod, cx, cz });
