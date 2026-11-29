@@ -160,3 +160,30 @@ describe('Auuki bridge', () => {
         bridge.destroy();
     });
 });
+
+describe('SIM mode (free ride road feel)', () => {
+    test('scales grade by trainer difficulty only in SIM', () => {
+        let t = 0;
+        const a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, simDifficulty: 0.5, now: () => t });
+        a.emit({ watchStatus: 'started', distance: 3000, speedVirtual: 0, mode: 'erg' });
+        t = 16; bridge.frame();
+        const road = Math.round(route.gradeAtDistance(3000) * 2) / 2;
+        expect(a.sent.filter(s => s[0] === 'grade').pop()[1]).toBe(road);
+        a.emit({ mode: 'sim' });
+        bridge.setSimDifficulty(0.5);
+        t = 2000; bridge.frame();
+        expect(a.sent.filter(s => s[0] === 'grade').pop()[1]).toBe(Math.round(route.gradeAtDistance(3000) * 0.5 * 2) / 2);
+        bridge.destroy();
+    });
+
+    test('requestMode asks Auuki to switch mode', () => {
+        const a = fakeAuuki();
+        const modes = [];
+        a.win.addEventListener('ui:mode-set', e => modes.push(e.detail.data));
+        const bridge = createBridge({ win: a.win, route });
+        bridge.requestMode('sim'); bridge.requestMode('erg'); bridge.requestMode('bogus');
+        expect(modes).toEqual(['sim', 'erg']);
+        bridge.destroy();
+    });
+});

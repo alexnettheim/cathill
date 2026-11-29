@@ -18,7 +18,7 @@ const DB_EVENTS = [
     'db:intervalIndex', 'db:lapTime', 'db:workout', 'db:weight', 'db:ftp',
 ];
 
-export function createBridge({ win = globalThis.window, route, startOffset = 0, gps = false, now = () => performance.now() } = {}) {
+export function createBridge({ win = globalThis.window, route, startOffset = 0, gps = false, simDifficulty = 1, now = () => performance.now() } = {}) {
     let db = null;
     let lastDistance = 0, lastDistanceAt = 0, displayDistance = 0, lastFrameAt = 0, measuredSpeed = 0;
     let lastGrade = null, lastGradeAt = -Infinity, lastGpsAt = -Infinity;
@@ -60,7 +60,11 @@ export function createBridge({ win = globalThis.window, route, startOffset = 0, 
 
     function sendGrade(t, distance) {
         if (!enabled || !db || workoutOwnsGrade()) return;
-        const pct = Math.round(route.gradeAtDistance(distance, startOffset) * 2) / 2;
+        // In SIM the grade becomes trainer resistance, so it can be scaled like a "trainer difficulty"
+        // setting. In ERG it only drives Auuki's speed model, so it stays the true road grade.
+        const road = route.gradeAtDistance(distance, startOffset);
+        const scaled = db.mode === 'sim' ? road * simDifficulty : road;
+        const pct = Math.round(scaled * 2) / 2;
         if (pct === lastGrade || t - lastGradeAt < 1000) return;
         lastGrade = pct; lastGradeAt = t;
         stats.gradesSent++;
@@ -79,6 +83,13 @@ export function createBridge({ win = globalThis.window, route, startOffset = 0, 
         connected: () => db !== null,
         raw: () => db,
         setGps(v) { gps = !!v; },
+        setSimDifficulty(v) { simDifficulty = clamp(+v || 0, 0, 1); lastGrade = null; lastGradeAt = -Infinity; },
+        // Free rides only: Auuki has no SIM button and switches ERG back on for workout power steps.
+        requestMode(mode) { if (mode === 'sim' || mode === 'erg') dispatch('ui:mode-set', mode); lastGrade = null; lastGradeAt = -Infinity; },
+        hasPowerTargets() {
+            const st = db?.workout?.intervals?.[db.intervalIndex]?.steps?.[db.stepIndex];
+            return st?.power !== undefined;
+        },
         setEnabled(v) {
             enabled = !!v;
             // Leaving the world: put Auuki back on a flat road unless the workout owns grade.
@@ -114,6 +125,7 @@ export function createBridge({ win = globalThis.window, route, startOffset = 0, 
                 cadence: db?.cadence ?? 0,
                 heartRate: db?.heartRate ?? 0,
                 mode: db?.mode ?? 'erg',
+                simDifficulty,
                 speedSource: speedSource(),
                 workoutOwnsGrade: workoutOwnsGrade(),
                 // Auuki counts lapTime down: it is the time left in the current interval.
