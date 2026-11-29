@@ -12,7 +12,7 @@ export const QUALITY = {
     high: {
         label: 'High',
         trees: { cap: 125, tris: 190000, radius: 115, shadowCap: 40, shadowTris: 60000, shadowRadius: 45 },
-        impostors: { thinFrom: 6000, cullFrom: 13500, keep: 0.34 },
+        impostors: { thinFrom: 4500, cullFrom: 11500, keep: 0.25 },
         plants: { radius: 55 },
         buildings: { drawDist: 7500, windowDist: 2500 },
         riderShadow: true, shadowMap: 2048,
