@@ -2,9 +2,11 @@
 // world is first switched on, so the Ride page stays as light as before for everyone else.
 
 import './world.css';
+import { DEFAULT_ROUTE, isRouteId, applyHandoffRoute } from './catalog.js';
 
 const SETTINGS_KEY = 'cathill-world:v1';
-const DEFAULTS = { enabled: false, route: 'alpe-dhuez', camera: 0, gps: false };
+const HANDOFF_KEY = 'workout-finder:ride-now:v1';   // written by CATHILL Calendar (dist/ride-handoff.js)
+const DEFAULTS = { enabled: false, route: DEFAULT_ROUTE, camera: 0, gps: false };
 
 function loadSettings() {
     try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
@@ -26,6 +28,8 @@ function init() {
     const settings = loadSettings();
     const params = new URLSearchParams(location.search);
     if (params.has('world')) settings.enabled = params.get('world') !== '0';
+    try { if (applyHandoffRoute(settings, localStorage.getItem(HANDOFF_KEY))) saveSettings(settings); } catch (_) { /* storage blocked */ }
+    if (!isRouteId(settings.route)) settings.route = DEFAULT_ROUTE;
 
     const root = document.createElement('div');
     root.id = 'world-root';
@@ -43,27 +47,43 @@ function init() {
     toggle.title = 'Ride the workout on a real climb';
     document.body.append(toggle);
 
-    let world = null, loading = null;
+    let world = null, loading = null, devSimStarted = false;
+    const mount = () => import('./world.js').then(m => {
+        const devSim = params.has('world-sim') && !devSimStarted; devSimStarted ||= devSim;
+        return m.mountWorld({
+            root, hud, settings, initialDb: () => latestDb, devSim,
+            onSettings: patch => { Object.assign(settings, patch); saveSettings(settings); },
+            onRoute: changeRoute,
+        });
+    });
     async function setEnabled(on) {
         settings.enabled = on;
         saveSettings(settings);
         toggle.setAttribute('aria-pressed', String(on));
         document.documentElement.classList.toggle('world-on', on); // <html>: Auuki's theme switch rewrites body.className
         if (on && !world) {
-            root.innerHTML = '<div id="world-loading">Building the climb…</div>';
-            loading ??= import('./world.js').then(m => m.mountWorld({
-                root, hud, settings, initialDb: () => latestDb,
-                onSettings: patch => { Object.assign(settings, patch); saveSettings(settings); },
-                devSim: params.has('world-sim'),
-            }));
+            if (!loading) root.innerHTML = '<div id="world-loading">Building the climb…</div>';
+            loading ??= mount();
             try { world = await loading; }
             catch (err) {
+                loading = null;
                 console.error('CATHILL World failed to start:', err);
                 root.innerHTML = `<div id="world-loading">Could not build the 3D world: ${err.message}</div>`;
                 return;
             }
         }
         world?.setActive(on && settings.enabled);
+    }
+    // Route picker: tear the whole world down and build the new climb. The rider's place comes from
+    // Auuki's distance, so mid-ride it simply maps onto the new road.
+    async function changeRoute(id) {
+        if (!isRouteId(id) || loading && !world) return;   // a build is already under way
+        settings.route = id; saveSettings(settings);
+        world?.destroy(); world = null;
+        hud.innerHTML = '';
+        root.innerHTML = '<div id="world-loading">Building the climb…</div>';
+        loading = mount();
+        await setEnabled(settings.enabled);
     }
     toggle.addEventListener('click', () => setEnabled(!settings.enabled));
     setEnabled(settings.enabled);

@@ -1,0 +1,11 @@
+{
+  "id": "stelvio",
+  "name": "Passo dello Stelvio",
+  "subtitle": "Prato allo Stelvio → Trafoi → Passo · SS38",
+  "start": "Prato allo Stelvio",
+  "finish": "Passo dello Stelvio",
+  "profile": "bicycle",
+  "waypoints": [[10.5934, 46.6176], [10.4530, 46.5285]],
+  "profileSmoothM": 110,
+  "maxGrade": 0.125
+}

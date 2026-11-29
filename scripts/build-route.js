@@ -3,7 +3,10 @@
 // profile, a detailed terrain corridor (road bench carved in), a wide backdrop terrain, a landcover
 // raster, building footprints, side roads, rivers and place names.
 //
-//   node scripts/build-route.js scripts/routes/alpe-dhuez.json [--no-osm | --osm-file=export.json] [--out=dir]
+//   node scripts/build-route.js scripts/routes/alpe-dhuez.json [--no-osm | --osm-file=export.json] [--out=dir] [--no-compress]
+//
+// Packs are written as version 2 (gzip, height grids row-delta coded; see route.js parsePack) unless
+// --no-compress or "compress": false in the route config asks for a plain version 1 pack.
 //
 // Data: route geometry from OSRM (bicycle) or a GPX file; elevation from AWS Terrain Tiles
 // (Terrarium encoding); features from OpenStreetMap via Overpass (ODbL; attribution required).
@@ -335,15 +338,28 @@ async function main() {
   // 5. near terrain with the road bench carved in
   const nN = near.nx * near.nz, HN = new Float32Array(nN);
   for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) HN[j * near.nx + i] = hNear(near.x0 + i * NEAR_SP, near.z0 + j * NEAR_SP);
-  const dNear = new Float32Array(nN).fill(1e9), yNear = new Float32Array(nN), cap = new Float32Array(nN).fill(1e9);
+  const dNear = new Float32Array(nN).fill(1e9), yNear = new Float32Array(nN), cap = new Float32Array(nN).fill(1e9), kNear = new Int32Array(nN);
   const RAD = 45, rc = Math.ceil(RAD / NEAR_SP);
   for (let k = 0; k < R.n; k++) {
     const ci = Math.round((R.X[k] - near.x0) / NEAR_SP), cj = Math.round((R.Z[k] - near.z0) / NEAR_SP);
     for (let b = -rc; b <= rc; b++) for (let a = -rc; a <= rc; a++) {
       const i = ci + a, j = cj + b; if (i < 0 || j < 0 || i >= near.nx || j >= near.nz) continue;
       const q = j * near.nx + i, d = Math.hypot(near.x0 + i * NEAR_SP - R.X[k], near.z0 + j * NEAR_SP - R.Z[k]);
-      if (d < dNear[q]) { dNear[q] = d; yNear[q] = Ys[k]; }
+      if (d < dNear[q]) { dNear[q] = d; yNear[q] = Ys[k]; kNear[q] = k; }
       if (d < 42 && !structure[k]) cap[q] = Math.min(cap[q], Ys[k] - 0.6 + Math.max(0, d - 8) * 0.3);
+    }
+  }
+  // Very tight hairpins (the Stelvio's legs can be < 10 m apart): a cell on one leg's bench must not
+  // stand above another leg's road, or it buries it. Record the lowest other leg within 8 m.
+  const otherY = new Float32Array(nN).fill(1e9), rc2 = Math.ceil(8 / NEAR_SP);
+  for (let k = 0; k < R.n; k++) {
+    if (structure[k]) continue;
+    const ci = Math.round((R.X[k] - near.x0) / NEAR_SP), cj = Math.round((R.Z[k] - near.z0) / NEAR_SP);
+    for (let b = -rc2; b <= rc2; b++) for (let a = -rc2; a <= rc2; a++) {
+      const i = ci + a, j = cj + b; if (i < 0 || j < 0 || i >= near.nx || j >= near.nz) continue;
+      const q = j * near.nx + i;
+      if (Math.abs(k - kNear[q]) * STEP < 40 || Ys[k] >= otherY[q]) continue;
+      if (Math.hypot(near.x0 + i * NEAR_SP - R.X[k], near.z0 + j * NEAR_SP - R.Z[k]) < 8) otherY[q] = Ys[k];
     }
   }
   for (let q = 0; q < nN; q++) {
@@ -352,6 +368,7 @@ async function main() {
     // Inside a road's own bench the road wins; further out, stay below a 30 % cut from every nearby
     // branch so stacked hairpins don't bury each other (a retaining wall appears between them).
     if (dNear[q] > 9) h = Math.min(h, cap[q]); else if (dNear[q] <= 5.5) h = yNear[q] - 0.3;
+    if (otherY[q] < h + 0.3) h = otherY[q] - 0.3;
     HN[q] = h;
   }
 
@@ -434,8 +451,9 @@ async function main() {
   const qScale = (qMax - qBase) * 10 < 65535 ? 10 : 65535 / (qMax - qBase + 1);
   const q16 = H => Uint16Array.from(H, h => Math.round((h - qBase) * qScale));
   const round1 = pts => pts.flat().map(v => +v.toFixed(1));
+  const compress = cfg.compress !== false && !args.includes("--no-compress");
   const meta = {
-    format: "cathill-route", version: 1, id: cfg.id, name: cfg.name, subtitle: cfg.subtitle || "",
+    format: "cathill-route", version: compress ? 2 : 1, id: cfg.id, name: cfg.name, subtitle: cfg.subtitle || "",
     origin: { lon: proj.lon0, lat: proj.lat0 }, axes: "x=east z=south y=up, metres",
     route: { step: STEP, n: R.n, length: R.length, start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" } },
     near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
@@ -454,12 +472,16 @@ async function main() {
     ].filter(Boolean),
     builtAt: new Date().toISOString().slice(0, 10),
   };
+  // row-delta coding (filter "delta2d"): smooth terrain becomes small numbers that gzip well
+  const delta2d = (a, nx) => { const d = new Uint16Array(a.length); for (let q = 0; q < a.length; q++) d[q] = (a[q] - (q % nx ? a[q - 1] : q >= nx ? a[q - nx] : 0)) & 0xffff; return d; };
+  const grid = (a, g) => compress ? [delta2d(a, g.nx), { filter: "delta2d", nx: g.nx }] : [a, {}];
+  const [nearHq, nearHx] = grid(q16(HN), near), [farHq, farHx] = grid(q16(HF), far);
   const sections = [
     ["routeX", R.X], ["routeZ", R.Z], ["routeY", Ys], ["routeStructure", structure],
-    ["nearH", q16(HN)], ["nearLC", lcNear.data], ["farH", q16(HF)], ["farLC", lcFar.data],
+    ["nearH", nearHq, nearHx], ["nearLC", lcNear.data], ["farH", farHq, farHx], ["farLC", lcFar.data],
   ];
   let off = 0; meta.sections = {};
-  for (const [name, arr] of sections) { off = Math.ceil(off / 4) * 4; meta.sections[name] = { type: arr.constructor.name, offset: off, length: arr.length }; off += arr.byteLength; }
+  for (const [name, arr, extra] of sections) { off = Math.ceil(off / 4) * 4; meta.sections[name] = { type: arr.constructor.name, offset: off, length: arr.length, ...extra }; off += arr.byteLength; }
   const json = Buffer.from(JSON.stringify(meta));
   const head = Buffer.alloc(8); head.write("CHRT", 0, "ascii"); head.writeUInt32LE(json.length, 4);
   const jsonPadded = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 32)]);
@@ -468,7 +490,9 @@ async function main() {
   const outDir = args.find(a => a.startsWith("--out="))?.slice(6) || OUT_DIR;
   fs.mkdirSync(outDir, { recursive: true });
   const outFile = path.join(outDir, `${cfg.id}.pack`);
-  fs.writeFileSync(outFile, Buffer.concat([head, jsonPadded, bin]));
+  const raw = Buffer.concat([head, jsonPadded, bin]);
+  fs.writeFileSync(outFile, compress ? zlib.gzipSync(raw, { level: 9 }) : raw);
+  if (compress) log(`v2 pack: ${(raw.length / 1048576).toFixed(2)} MB uncompressed`);
   const gain = Ys[R.n - 1] - Ys[0];
   log(`profile ${Ys[0].toFixed(0)} → ${Ys[R.n - 1].toFixed(0)} m (${gain >= 0 ? "+" : ""}${gain.toFixed(0)} m, ${(gain / R.length * 100).toFixed(1)} % avg)`);
   log(`near ${near.nx}×${near.nz} @ ${NEAR_SP} m, far ${far.nx}×${far.nz} @ ${FAR_SP} m`);

@@ -7,7 +7,7 @@
 //   overlays.js (side roads, rivers) · rider.js · hud.js · util.js (shared helpers)
 
 import * as THREE from 'three';
-import { parsePack, createRoute, heightGrid, clamp, lerp } from './route.js';
+import { parsePack, inflatePack, createRoute, heightGrid, clamp, lerp } from './route.js';
 import { createBridge } from './bridge.js';
 import { SUN_DIR, V3 } from './util.js';
 import { createStage } from './sky.js';
@@ -19,17 +19,25 @@ import { buildRibbons } from './overlays.js';
 import { createRider } from './rider.js';
 import { createHud } from './hud.js';
 import { QUALITY, QUALITY_LEVELS, normLevel, autoQuality } from './quality.js';
+import { ROUTE_LIST, DEFAULT_ROUTE } from './catalog.js';
 
+// One URL per pack so Parcel bundles each as its own file; a pack is fetched only when chosen.
 const ROUTES = {
     'alpe-dhuez': new URL('./routes/alpe-dhuez.pack', import.meta.url),
+    'mont-ventoux': new URL('./routes/mont-ventoux.pack', import.meta.url),
+    'stelvio': new URL('./routes/stelvio.pack', import.meta.url),
 };
+export const ROUTE_IDS = Object.keys(ROUTES);
 
-export async function mountWorld({ root, hud, settings, onSettings, devSim = false, initialDb = () => null }) {
-    const url = ROUTES[settings.route] || ROUTES['alpe-dhuez'];
+// onRoute(id): the rider picked another route in the HUD. The caller destroys this world and mounts
+// a new one (see index.js); the rider position keeps coming from Auuki's distance.
+export async function mountWorld({ root, hud, settings, onSettings, onRoute = null, devSim = false, initialDb = () => null }) {
+    const routeId = ROUTES[settings.route] ? settings.route : DEFAULT_ROUTE;
+    const url = ROUTES[routeId];
     const groundP = loadGroundTextures(null);   // decodes the ground photos while the pack downloads
     const res = await fetch(url);
     if (!res.ok) throw new Error(`route pack ${res.status}`);
-    const pack = parsePack(await res.arrayBuffer());
+    const pack = parsePack(await inflatePack(await res.arrayBuffer()));
     const route = createRoute(pack);
     const { meta } = pack;
     const near = heightGrid(meta.near, pack.data.nearH, meta.height);
@@ -69,7 +77,8 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     const { group: rider, wheels, body, poseLegs } = riderApi;
     scene.add(rider);
 
-    const ui = createHud({ hud, route, meta, settings, onSettings });
+    const ui = createHud({ hud, route, meta, settings, onSettings, routes: ROUTE_LIST.filter(r => ROUTES[r.id]), routeId });
+    ui.onRoutePick(id => { if (id !== routeId && ROUTES[id]) onRoute?.(id); });
 
     // ── quality levels ──
     const auto = autoQuality();
@@ -143,7 +152,8 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     const stats = { fps: 0, pixelRatio, frameMs: 0, cpuMs: 0 };
     let statsT = 0;
     setQuality(level, { remember: false });   // apply the starting level to every module
-    addEventListener('db:page', e => { onRide = (e.detail?.data?.page ?? 'home') === 'home'; });
+    const onPage = e => { onRide = (e.detail?.data?.page ?? 'home') === 'home'; };
+    addEventListener('db:page', onPage);
     function frame(now) {
         raf = requestAnimationFrame(frame);
         if (!onRide || document.hidden) { last = now; frames = 0; fpsT = 0; return; }   // paused time is not slow frames
@@ -192,10 +202,11 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
         }
     }
 
+    let destroyed = false;
     const api = {
-        stats, route, bridge, buildings,
+        stats, route, bridge, buildings, routeId,
         setActive(on) {
-            if (on === active) return;
+            if (destroyed || on === active) return;
             active = on; bridge.setEnabled(on);
             if (on) { last = 0; raf = requestAnimationFrame(frame); }
             else cancelAnimationFrame(raf);
@@ -206,7 +217,45 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
             qualityMode = l === 'auto' ? 'auto' : normLevel(l); settings.qualityMode = qualityMode; onSettings({ qualityMode });
             setQuality(qualityMode === 'auto' ? level : qualityMode);
         },
+        // Frees everything this world holds: frame loop, listeners, GPU resources and the canvas.
+        // Auuki's state is untouched (no grade reset), so a route change mid-ride is seamless.
+        destroy() {
+            if (destroyed) return;
+            destroyed = true; active = false;
+            cancelAnimationFrame(raf);
+            removeEventListener('db:page', onPage);
+            ro.disconnect();
+            bridge.destroy();
+            disposeScene(scene);
+            if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+            renderer.renderLists.dispose();
+            renderer.dispose();
+            renderer.forceContextLoss();   // browsers cap live WebGL contexts; give this one back now
+            renderer.domElement.remove();
+            hud.innerHTML = '';
+            if (window.__cathillWorld === api) window.__cathillWorld = null;
+        },
     };
     window.__cathillWorld = api;   // for diagnostics and the end-to-end test
     return api;
+}
+
+// Disposes every geometry, material and texture reachable from the scene (including textures held
+// in shader uniforms). Render-target textures go with the WebGL context.
+function disposeScene(scene) {
+    const textures = new Set(), materials = new Set();
+    const addTex = v => { if (v?.isTexture) textures.add(v); else if (Array.isArray(v)) v.forEach(addTex); };
+    scene.traverse(o => {
+        o.geometry?.dispose?.();
+        for (const m of [].concat(o.material || [])) materials.add(m);
+        if (o.isInstancedMesh) o.dispose?.();
+    });
+    for (const m of materials) {
+        for (const v of Object.values(m)) addTex(v);
+        for (const u of Object.values(m.uniforms || {})) addTex(u?.value);
+        m.dispose();
+    }
+    for (const t of textures) t.dispose();
+    if (scene.background?.isTexture) scene.background.dispose();
+    if (scene.environment?.isTexture) scene.environment.dispose();
 }

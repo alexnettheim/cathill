@@ -6,7 +6,7 @@ import { fmtKm } from './util.js';
 
 export const CAMS = ['chase', 'side', 'high', 'rider'];
 
-export function createHud({ hud, route, meta, settings, onSettings }) {
+export function createHud({ hud, route, meta, settings, onSettings, routes = [], routeId = '' }) {
     const { Y, STEP, N, L } = route;
     hud.innerHTML = `
         <div class="wh-panel wh-climb">
@@ -17,6 +17,10 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
         </div>
         <div class="wh-panel wh-profile"><canvas aria-label="Climb profile"></canvas></div>
         <div class="wh-panel wh-tools">
+            <div class="wh-route-pick">
+                <button type="button" class="wh-route-btn" aria-haspopup="true" aria-expanded="false" title="Choose the climb">Route</button>
+                <ul class="wh-route-menu" role="menu" hidden></ul>
+            </div>
             <button type="button" class="wh-cam">Camera: chase</button>
             <button type="button" class="wh-gps" aria-pressed="false" title="Write this road's GPS track into the saved activity">GPS in activity</button>
             <button type="button" class="wh-sim" aria-pressed="false" hidden title="Free ride: the trainer simulates the road grade (SIM mode)">Road feel</button>
@@ -78,6 +82,24 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
             : !st.running ? 'Start the workout to ride the climb.' : '';
     }
 
+    // Route picker: a button that opens a short list. Picking calls the onRoutePick handler; the
+    // world is then rebuilt by the caller, so this HUD does not change itself.
+    const routeBtn = $('.wh-route-btn'), routeMenu = $('.wh-route-menu');
+    let routePick = null;
+    routeBtn.textContent = `Route: ${routes.find(r => r.id === routeId)?.name || meta.name} ▾`;
+    for (const r of routes) {
+        const li = document.createElement('li'), b = document.createElement('button');
+        b.type = 'button'; b.setAttribute('role', 'menuitemradio'); b.dataset.route = r.id; b.textContent = r.name;
+        b.setAttribute('aria-checked', String(r.id === routeId));
+        b.addEventListener('click', () => { setMenu(false); if (r.id !== routeId) { routeBtn.textContent = `Route: ${r.name} …`; routePick?.(r.id); } });
+        li.append(b); routeMenu.append(li);
+    }
+    function setMenu(open) { routeMenu.hidden = !open; routeBtn.setAttribute('aria-expanded', String(open)); if (open) routeMenu.querySelector('[aria-checked="true"]')?.focus(); }
+    routeBtn.addEventListener('click', () => setMenu(routeMenu.hidden));
+    routeMenu.addEventListener('keydown', e => { if (e.key === 'Escape') { setMenu(false); routeBtn.focus(); } });
+    const pickEl = $('.wh-route-pick');   // listeners stay on elements this HUD owns (the hud node outlives it)
+    pickEl.addEventListener('focusout', e => { if (!routeMenu.hidden && !pickEl.contains(e.relatedTarget)) setMenu(false); });
+
     const qualityBtn = $('.wh-quality'), statsBtn = $('.wh-stats-btn'), statsEl = $('.wh-stats');
     return {
         get camera() { return CAMS[camMode]; },
@@ -90,6 +112,7 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
         onGpsClick(fn) { gpsBtn.addEventListener('click', fn); },
         onSimClick(fn) { simBtn.addEventListener('click', fn); },
         onDifficultyClick(fn) { diffBtn.addEventListener('click', fn); },
+        onRoutePick(fn) { routePick = fn; },
         update, drawProfile,
     };
 }
