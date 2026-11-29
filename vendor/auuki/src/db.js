@@ -54,6 +54,7 @@ let db = {
     powerTarget: models.powerTarget.default,
     resistanceTarget: models.resistanceTarget.default,
     slopeTarget: models.slopeTarget.default,
+    simDifficulty: 1, // CATHILL: share of the grade the trainer simulates in SIM (0..1)
     cadenceTarget: models.cadenceTarget.default,
 
     mode: models.mode.default,
@@ -273,6 +274,10 @@ xf.reg(`ui:resistance-target-dec`, (_, db) => {
 
 xf.reg('ui:slope-target-set', (slopeTarget, db) => {
     db.slopeTarget = models.slopeTarget.set(slopeTarget);
+});
+xf.reg('ui:sim-difficulty-set', (value, db) => {
+    const v = Number(value);
+    db.simDifficulty = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
 });
 xf.reg('ui:slope-target-inc', (_, db) => {
     db.slopeTarget = models.slopeTarget.inc(db.slopeTarget);

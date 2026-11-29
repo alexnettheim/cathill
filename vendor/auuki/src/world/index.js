@@ -47,11 +47,23 @@ function init() {
     toggle.title = 'Ride the workout on a real climb';
     document.body.append(toggle);
 
-    let world = null, loading = null, devSimStarted = false;
+    let world = null, loading = null, devSimStarted = false, carryRoadFeel = false;
+    // No world active (turned off mid-build, or a build failed): make sure Auuki is not left on the
+    // previous climb's grade, in SIM the world asked for, or repeating a stale GPS point.
+    function resetRoad() {
+        const db = latestDb;
+        if (!db) return;
+        const send = (type, data) => window.dispatchEvent(new CustomEvent(type, { detail: { data } }));
+        const step = db.workout?.intervals?.[db.intervalIndex]?.steps?.[db.stepIndex];
+        if (carryRoadFeel && db.mode === 'sim') send('ui:mode-set', 'erg');
+        carryRoadFeel = false;
+        if (!db.workout?.points && step?.slope === undefined && db.slopeTarget) send('ui:slope-target-set', 0);
+        if (db.position_lat || db.position_long) send('course:position', { position_lat: 0, position_long: 0 });
+    }
     const mount = () => import('./world.js').then(m => {
         const devSim = params.has('world-sim') && !devSimStarted; devSimStarted ||= devSim;
         return m.mountWorld({
-            root, hud, settings, initialDb: () => latestDb, devSim,
+            root, hud, settings, initialDb: () => latestDb, devSim, initialRoadFeel: carryRoadFeel,
             onSettings: patch => { Object.assign(settings, patch); saveSettings(settings); },
             onRoute: changeRoute,
         });
@@ -67,18 +79,21 @@ function init() {
             try { world = await loading; }
             catch (err) {
                 loading = null;
+                resetRoad();
                 console.error('CATHILL World failed to start:', err);
                 root.innerHTML = `<div id="world-loading">Could not build the 3D world: ${err.message}</div>`;
                 return;
             }
         }
-        world?.setActive(on && settings.enabled);
+        if (world) world.setActive(on && settings.enabled);
+        else if (!on) resetRoad();
     }
     // Route picker: tear the whole world down and build the new climb. The rider's place comes from
     // Auuki's distance, so mid-ride it simply maps onto the new road.
     async function changeRoute(id) {
         if (!isRouteId(id) || loading && !world) return;   // a build is already under way
         settings.route = id; saveSettings(settings);
+        carryRoadFeel = !!world?.bridge?.roadFeel();
         world?.destroy(); world = null;
         hud.innerHTML = '';
         root.innerHTML = '<div id="world-loading">Building the climb…</div>';

@@ -145,10 +145,20 @@ function ReactiveConnectable(args = {}) {
         });
     }
 
+    // CATHILL: trainer difficulty scales only what the trainer simulates; db.slopeTarget (speed
+    // model, FIT grade, altitude) keeps the true road grade.
+    let simDifficulty = 1, lastSlopeTarget = 0;
     function onSlopeTarget(slopeTarget) {
+        lastSlopeTarget = slopeTarget;
         if(!connectable.isConnected() ||
            !equals(mode, ControlMode.sim)) return;
-        connectable.services.trainer.setSimulation({grade: slopeTarget});
+        const grade = Math.round(slopeTarget * simDifficulty * 10) / 10;
+        connectable.services.trainer.setSimulation({grade});
+    }
+    function onSimDifficulty(x) {
+        const v = Number(x);
+        simDifficulty = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+        onSlopeTarget(lastSlopeTarget);
     }
 
     function onTrainerReset() {
@@ -169,6 +179,7 @@ function ReactiveConnectable(args = {}) {
             xf.sub('db:powerTarget',      onPowerTarget, signal);
             xf.sub('db:resistanceTarget', onResistanceTarget, signal);
             xf.sub('db:slopeTarget',      onSlopeTarget, signal);
+            xf.sub('db:simDifficulty',    onSimDifficulty, signal);
             xf.sub('ui:trainer:reset',    onTrainerReset, signal);
         }
     }

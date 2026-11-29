@@ -31,7 +31,7 @@ export const ROUTE_IDS = Object.keys(ROUTES);
 
 // onRoute(id): the rider picked another route in the HUD. The caller destroys this world and mounts
 // a new one (see index.js); the rider position keeps coming from Auuki's distance.
-export async function mountWorld({ root, hud, settings, onSettings, onRoute = null, devSim = false, initialDb = () => null }) {
+export async function mountWorld({ root, hud, settings, onSettings, onRoute = null, devSim = false, initialRoadFeel = false, initialDb = () => null }) {
     const routeId = ROUTES[settings.route] ? settings.route : DEFAULT_ROUTE;
     const url = ROUTES[routeId];
     const groundP = loadGroundTextures(null);   // decodes the ground photos while the pack downloads
@@ -67,11 +67,14 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     let level = qualityMode === 'auto' ? normLevel(settings.quality) : qualityMode;
     const ctx = { THREE, scene, renderer, camera, sun, routeId, route, pack, meta, near, far, groundAt, nearestRoad, ground, quality: QUALITY[level], qualityLevel: level, onQuality: [] };
 
-    buildTerrain(ctx);
-    buildRoad(ctx);
-    const forest = buildForests(ctx);
-    const buildings = buildBuildings(ctx);
-    buildRibbons(ctx);
+    // Yield between build stages so Auuki's trainer data, ERG writes and clock ticks are not held
+    // up for the whole build (it can take seconds on a slow machine).
+    const yieldToAuuki = () => new Promise(r => setTimeout(r, 0));
+    buildTerrain(ctx); await yieldToAuuki();
+    buildRoad(ctx); await yieldToAuuki();
+    const forest = buildForests(ctx); await yieldToAuuki();
+    const buildings = buildBuildings(ctx); await yieldToAuuki();
+    buildRibbons(ctx); await yieldToAuuki();
 
     const riderApi = createRider();
     const { group: rider, wheels, body, poseLegs } = riderApi;
@@ -111,14 +114,16 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     ui.onStatsClick(() => { statsOn = !statsOn; ui.setStatsVisible(statsOn); onSettings({ stats: statsOn }); });
 
     // ── data source ──
-    const bridge = createBridge({ route, gps: !!settings.gps, initialDb: initialDb() });
+    // Disabled until setActive(true): a world that finishes building after 3D was turned off must not
+    // send grades.
+    const bridge = createBridge({ route, gps: !!settings.gps, initialDb: initialDb(), enabled: false, roadFeel: initialRoadFeel });
     const setGps = on => { settings.gps = on; ui.setGpsPressed(on); bridge.setGps(on); onSettings({ gps: on }); };
     setGps(!!settings.gps);
     ui.onGpsClick(() => setGps(!settings.gps));
     // Free-ride road feel: ask Auuki for SIM (trainer follows the grade) and scale it by difficulty.
     const DIFFS = [0.5, 0.75, 1];
     bridge.setSimDifficulty(settings.simDifficulty ?? 1);
-    ui.onSimClick(() => bridge.requestMode(bridge.raw()?.mode === 'sim' ? 'erg' : 'sim'));
+    ui.onSimClick(() => bridge.requestMode(bridge.roadFeel() ? 'erg' : 'sim'));
     ui.onDifficultyClick(() => {
         const next = DIFFS[(DIFFS.indexOf(settings.simDifficulty ?? 1) + 1) % DIFFS.length];
         settings.simDifficulty = next; bridge.setSimDifficulty(next); onSettings({ simDifficulty: next });

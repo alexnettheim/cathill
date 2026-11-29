@@ -19,9 +19,12 @@ const route = createRoute(pack);
 function fakeAuuki() {
     const win = new EventTarget();
     const sent = [];
-    win.addEventListener('ui:slope-target-set', e => sent.push(['grade', e.detail.data]));
+    const db = { watchStatus: 'stopped', distance: 0, speedVirtual: 0, power: 0, sources: { virtualState: 'power' }, workout: null, intervalIndex: 0, stepIndex: 0, lapTime: 0, slopeTarget: 0, mode: 'erg' };
+    // like Auuki's db.js: these UI events update the state synchronously
+    win.addEventListener('ui:slope-target-set', e => { sent.push(['grade', e.detail.data]); db.slopeTarget = e.detail.data; });
+    win.addEventListener('ui:mode-set', e => { sent.push(['mode', e.detail.data]); db.mode = e.detail.data; });
+    win.addEventListener('ui:sim-difficulty-set', e => { sent.push(['difficulty', e.detail.data]); db.simDifficulty = e.detail.data; });
     win.addEventListener('course:position', e => sent.push(['gps', e.detail.data]));
-    const db = { watchStatus: 'stopped', distance: 0, speedVirtual: 0, power: 0, sources: { virtualState: 'power' }, workout: null, intervalIndex: 0, stepIndex: 0, lapTime: 0 };
     const emit = (patch = {}) => { Object.assign(db, patch); win.dispatchEvent(new CustomEvent('db:distance', { detail: { data: db } })); };
     return { win, db, emit, sent };
 }
@@ -163,29 +166,90 @@ describe('Auuki bridge', () => {
     });
 });
 
-describe('SIM mode (free ride road feel)', () => {
-    test('scales grade by trainer difficulty only in SIM', () => {
-        let t = 0;
-        const a = fakeAuuki();
-        const bridge = createBridge({ win: a.win, route, simDifficulty: 0.5, now: () => t });
-        a.emit({ watchStatus: 'started', distance: 3000, speedVirtual: 0, mode: 'erg' });
-        t = 16; bridge.frame();
-        const road = Math.round(route.gradeAtDistance(3000) * 2) / 2;
-        expect(a.sent.filter(s => s[0] === 'grade').pop()[1]).toBe(road);
-        a.emit({ mode: 'sim' });
+describe('trainer ownership (SIM, workout end, GPS)', () => {
+    const grades = a => a.sent.filter(x => x[0] === 'grade').map(x => x[1]);
+    const run = (a, bridge, clock, ms) => { const end = clock.t + ms; while (clock.t < end) { clock.t += 50; bridge.tick(); } };
+
+    test('Road feel sends the TRUE grade; difficulty goes to Auuki\'s trainer layer', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 3000 });
+        bridge.requestMode('sim');
+        expect(a.db.mode).toBe('sim');
         bridge.setSimDifficulty(0.5);
-        t = 2000; bridge.frame();
-        expect(a.sent.filter(s => s[0] === 'grade').pop()[1]).toBe(Math.round(route.gradeAtDistance(3000) * 0.5 * 2) / 2);
+        expect(a.db.simDifficulty).toBe(0.5);
+        run(a, bridge, clock, 3000);
+        expect(grades(a).pop()).toBe(Math.round(route.gradeAtDistance(3000) * 2) / 2);
         bridge.destroy();
     });
 
-    test('requestMode asks Auuki to switch mode', () => {
-        const a = fakeAuuki();
-        const modes = [];
-        a.win.addEventListener('ui:mode-set', e => modes.push(e.detail.data));
-        const bridge = createBridge({ win: a.win, route });
-        bridge.requestMode('sim'); bridge.requestMode('erg'); bridge.requestMode('bogus');
-        expect(modes).toEqual(['sim', 'erg']);
+    test('waits for the trainer control point after a mode switch, then re-sends in SIM', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 3000 });
+        bridge.requestMode('sim');
+        run(a, bridge, clock, 1000);
+        expect(grades(a)).toHaveLength(0);           // held for 1.2 s
+        run(a, bridge, clock, 600);
+        expect(grades(a)).toHaveLength(1);
+        run(a, bridge, clock, 9000);                 // same grade (paused distance), re-sent ~every 4 s
+        expect(grades(a).length).toBeGreaterThanOrEqual(3);
+        bridge.destroy();
+    });
+
+    test('stays out of SIM that Auuki chose (workout end or slope steps)', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 3000, mode: 'sim', workoutStatus: 'done', slopeTarget: 0 });
+        run(a, bridge, clock, 5000);
+        expect(grades(a)).toHaveLength(0);
+        a.emit({ workoutStatus: 'started' });        // still Auuki's SIM
+        run(a, bridge, clock, 5000);
+        expect(grades(a)).toHaveLength(0);
+        bridge.destroy();
+    });
+
+    test('re-syncs when Auuki changes the slope itself', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, now: () => clock.t });
+        a.emit({ watchStatus: 'paused', distance: 3000 });
+        run(a, bridge, clock, 1500);
+        const g = grades(a).pop();
+        a.emit({ slopeTarget: 0 });                  // e.g. a session reset
+        run(a, bridge, clock, 1500);
+        expect(a.db.slopeTarget).toBe(g);
+        bridge.destroy();
+    });
+
+    test('turning the world off undoes Road feel and clears GPS', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, gps: true, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 3000 });
+        bridge.requestMode('sim');
+        run(a, bridge, clock, 2000);
+        bridge.setEnabled(false);
+        expect(a.db.mode).toBe('erg');
+        expect(a.db.slopeTarget).toBe(0);
+        expect(a.sent.filter(x => x[0] === 'gps').pop()[1]).toEqual({ position_lat: 0, position_long: 0 });
+        bridge.destroy();
+    });
+
+    test('switching GPS off clears the last position', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, gps: true, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 100 });
+        run(a, bridge, clock, 1200);
+        bridge.setGps(false);
+        expect(a.sent.filter(x => x[0] === 'gps').pop()[1]).toEqual({ position_lat: 0, position_long: 0 });
+        bridge.destroy();
+    });
+
+    test('a bridge created disabled sends nothing', () => {
+        const clock = { t: 0 }, a = fakeAuuki();
+        const bridge = createBridge({ win: a.win, route, enabled: false, now: () => clock.t });
+        a.emit({ watchStatus: 'started', distance: 3000 });
+        run(a, bridge, clock, 3000);
+        expect(a.sent).toHaveLength(0);
         bridge.destroy();
     });
 });

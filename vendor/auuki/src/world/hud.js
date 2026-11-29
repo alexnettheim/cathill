@@ -73,8 +73,8 @@ export function createHud({ hud, route, meta, settings, onSettings, routes = [],
         $('.wh-hp').textContent = st.dir > 0 ? hp : '–';
         // Road feel (SIM) is offered only in free rides: Auuki puts ERG back on for workout power steps.
         simBtn.hidden = !st.freeRide;
-        simBtn.setAttribute('aria-pressed', String(st.mode === 'sim'));
-        diffBtn.hidden = !st.freeRide || st.mode !== 'sim';
+        simBtn.setAttribute('aria-pressed', String(st.roadFeel));
+        diffBtn.hidden = !st.freeRide || !st.roadFeel;
         diffBtn.textContent = `${Math.round(st.simDifficulty * 100)} %`;
         $('.wh-note').textContent = !st.connected ? 'Waiting for the Ride page…'
             : st.speedSource !== 'power' ? 'Virtual speed is set to trainer speed: the climb will not slow you down. Set it to power in Settings.'
