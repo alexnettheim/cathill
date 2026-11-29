@@ -1,0 +1,58 @@
+# CATHILL World — overnight work log and resume point
+
+Any agent (or a fresh session) picking this up: read this file first, then `git log --oneline -15`.
+
+## Goal (from the owner)
+1. **Hardware functionality**: the KICKR Core, through Auuki (`vendor/auuki`), drives the 3D world.
+   Auuki stays the source of truth (Bluetooth, ERG, workout clock, speed model, recording).
+2. **The best graphics a standard MacBook (M1/M2 integrated GPU, Retina) can run at ~60 fps in Chrome.**
+   BeamNG.Earth-style real buildings are wanted. CC0/permissive 3D assets from online sources are OK
+   (record source and licence in `vendor/auuki/src/world/assets/LICENSES.md`).
+
+Work window: until **2026-11-29 20:00 UTC (3 pm ET)**. After that, stop and leave a summary here.
+
+## Architecture (done)
+- `scripts/build-route.js` — route pack builder (OSRM route, Terrarium DEM corridor 8 m + backdrop
+  50 m, landcover raster, buildings/roads/rivers from an Overpass-format JSON). `--osm-file=` loads
+  features from disk; `--no-osm` uses procedural landcover. Output `vendor/auuki/src/world/routes/<id>.pack`.
+- `vendor/auuki/src/world/route.js` — pack parsing + route maths (pure). `bridge.js` — Auuki ⇄ world
+  (position from `db.distance`, grade → `ui:slope-target-set`, optional GPS `course:position`).
+- `world.js` — Three.js renderer (lazy-loaded chunk). `index.js` — "3D world" toggle, settings in
+  localStorage `cathill-world:v1`; flag class lives on `<html>` (Auuki rewrites `body.className`).
+- `devsim.js` — `?world-sim` feeds fake `power`/`cadence`/`heartRate` events (same path as BLE).
+
+## Verify before every commit
+```
+npm run build:ride          # Parcel build into dist/ride (commit dist/ride too, per AGENTS.md)
+npm test                    # maintained tests incl. vendor/auuki/test/world
+npm run test:world          # browser end-to-end data path (Playwright + software WebGL, ~75 s)
+```
+Screenshots: `SHOT_DIR=<scratchpad> node scripts/world-screenshot.js <distance_m> <camera 0..3> <name>` (serve `dist` on :4173 first:
+`python3 -m http.server 4173 --bind 127.0.0.1 --directory dist`). Software WebGL runs ~1 fps here, so
+fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, shadows near rider only).
+
+## Network notes (this cloud environment)
+- Works: npm/PyPI registries, `raw.githubusercontent.com`, `router.project-osrm.org`,
+  `s3.amazonaws.com` (Terrarium tiles), `s3.us-west-2.amazonaws.com` (Overture Maps bucket,
+  path-style: `https://s3.us-west-2.amazonaws.com/overturemaps-us-west-2/release/2026-11-18.0/...`).
+- Blocked: overpass-api.de (allowed but never connects), jsdelivr/unpkg, polyhaven, ambientcg, OSM API.
+- Node `fetch` needs `NODE_USE_ENV_PROXY=1`.
+- **git push is blocked** (Claude GitHub App lacks access to alexnettheim/cathill). Commit locally;
+  retry `git push -u origin claude/gracious-hypatia-rm95qk` each check-in.
+
+## Backlog (update as you go)
+- [x] Bridge + route maths + tests; e2e data-path test (10 checks pass)
+- [x] Auuki weight→speed-model fix; Parcel core pin
+- [ ] Real features from Overture Maps → Overpass-format JSON → pack (buildings with height/floors/roof,
+      land cover, water, roads incl. bridges)
+- [ ] CC0 assets: PBR textures (grass, forest floor, rock, asphalt, snow), tree models/impostors, rider
+- [ ] Split `world.js` into modules (terrain, vegetation, buildings, road, rider, sky, hud)
+- [ ] BeamNG-style buildings: proper roofs (gabled/hipped from footprint), facade textures with
+      windows, alpine chalet materials, LOD/merging per chunk
+- [ ] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
+- [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
+- [ ] SIM-mode polish: optional trainer-difficulty scaling for grade sent in SIM; descent handling
+- [ ] Real-hardware checklist for the owner (KICKR Core ERG workout, then SIM free ride)
+
+## Log
+- 2026-11-29 03:20 UTC — world integrated, e2e passing, first commit (local only; push blocked).
