@@ -18,6 +18,8 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
         <div class="wh-panel wh-tools">
             <button type="button" class="wh-cam">Camera: chase</button>
             <button type="button" class="wh-gps" aria-pressed="false" title="Write this road's GPS track into the saved activity">GPS in activity</button>
+            <button type="button" class="wh-sim" aria-pressed="false" hidden title="Free ride: the trainer simulates the road grade (SIM mode)">Road feel</button>
+            <button type="button" class="wh-diff" hidden title="How much of the road grade the trainer simulates">100 %</button>
         </div>
         <div class="wh-attr"></div>`;
     const $ = sel => hud.querySelector(sel);
@@ -25,7 +27,7 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
     $('.wh-sub').textContent = `${meta.subtitle || ''} · ${fmtKm(L)} km · ${route.hairpins.length} hairpins`;
     $('.wh-attr').textContent = (meta.attribution || []).join(' · ');
     let camMode = clamp(settings.camera | 0, 0, CAMS.length - 1);
-    const camBtn = $('.wh-cam'), gpsBtn = $('.wh-gps');
+    const camBtn = $('.wh-cam'), gpsBtn = $('.wh-gps'), simBtn = $('.wh-sim'), diffBtn = $('.wh-diff');
     camBtn.textContent = `Camera: ${CAMS[camMode]}`;
     camBtn.addEventListener('click', () => { camMode = (camMode + 1) % CAMS.length; camBtn.textContent = `Camera: ${CAMS[camMode]}`; onSettings({ camera: camMode }); });
 
@@ -61,6 +63,11 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
         $('.wh-togo-l').textContent = st.dir > 0 ? 'to the top' : 'to the valley';
         let hp = '–'; for (let k = 0; k < route.hairpins.length; k++) if (route.hairpins[k] * STEP > s) { hp = `${route.hairpins.length - k}/${route.hairpins.length}`; break; }
         $('.wh-hp').textContent = st.dir > 0 ? hp : '–';
+        // Road feel (SIM) is offered only in free rides: Auuki puts ERG back on for workout power steps.
+        simBtn.hidden = !st.freeRide;
+        simBtn.setAttribute('aria-pressed', String(st.mode === 'sim'));
+        diffBtn.hidden = !st.freeRide || st.mode !== 'sim';
+        diffBtn.textContent = `${Math.round(st.simDifficulty * 100)} %`;
         $('.wh-note').textContent = !st.connected ? 'Waiting for the Ride page…'
             : st.speedSource !== 'power' ? 'Virtual speed is set to trainer speed: the climb will not slow you down. Set it to power in Settings.'
             : st.workoutOwnsGrade ? 'This workout step sets its own grade.'
@@ -71,6 +78,8 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
         get camera() { return CAMS[camMode]; },
         setGpsPressed(on) { gpsBtn.setAttribute('aria-pressed', String(on)); },
         onGpsClick(fn) { gpsBtn.addEventListener('click', fn); },
+        onSimClick(fn) { simBtn.addEventListener('click', fn); },
+        onDifficultyClick(fn) { diffBtn.addEventListener('click', fn); },
         update, drawProfile,
     };
 }

@@ -67,6 +67,14 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     const setGps = on => { settings.gps = on; ui.setGpsPressed(on); bridge.setGps(on); onSettings({ gps: on }); };
     setGps(!!settings.gps);
     ui.onGpsClick(() => setGps(!settings.gps));
+    // Free-ride road feel: ask Auuki for SIM (trainer follows the grade) and scale it by difficulty.
+    const DIFFS = [0.5, 0.75, 1];
+    bridge.setSimDifficulty(settings.simDifficulty ?? 1);
+    ui.onSimClick(() => bridge.requestMode(bridge.raw()?.mode === 'sim' ? 'erg' : 'sim'));
+    ui.onDifficultyClick(() => {
+        const next = DIFFS[(DIFFS.indexOf(settings.simDifficulty ?? 1) + 1) % DIFFS.length];
+        settings.simDifficulty = next; bridge.setSimDifficulty(next); onSettings({ simDifficulty: next });
+    });
     if (devSim) import('./devsim.js').then(m => m.startDevSim());
 
     // ── camera, resize, loop ──

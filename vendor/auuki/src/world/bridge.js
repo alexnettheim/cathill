@@ -126,6 +126,7 @@ export function createBridge({ win = globalThis.window, route, startOffset = 0, 
                 heartRate: db?.heartRate ?? 0,
                 mode: db?.mode ?? 'erg',
                 simDifficulty,
+                freeRide: db !== null && db?.workout?.intervals?.[db.intervalIndex]?.steps?.[db.stepIndex]?.power === undefined,
                 speedSource: speedSource(),
                 workoutOwnsGrade: workoutOwnsGrade(),
                 // Auuki counts lapTime down: it is the time left in the current interval.

@@ -50,7 +50,7 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
       windows, alpine chalet materials, LOD/merging per chunk
 - [ ] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
 - [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
-- [~] SIM road feel: bridge supports requestMode + difficulty (tested); HUD buttons still to wire
+- [x] SIM road feel: HUD "Road feel" (free rides only) + difficulty 50/75/100 %; bridge unit-tested (needs KICKR check)
 - [x] Real-hardware checklist: docs/world-hardware-test.md
 - [ ] Real-hardware checklist for the owner (KICKR Core ERG workout, then SIM free ride)
 
