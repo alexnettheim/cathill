@@ -3,18 +3,18 @@
 // Trees are the CC0 Quaternius models in assets/models/trees.glb: Pine_4 / Pine_2 tinted dark
 // blue-green as spruce, Pine_5 tinted yellow-green as larch, CommonTree_5 / _3 as broadleaves on the
 // valley floor (< ~1,200 m). Three representations, all instanced:
-//   - near 3D: the nearest trees around the camera (≤ R3D_MAX, capped at CAP_3D) as InstancedMesh
+//   - near 3D: the nearest trees around the camera (radius, tree count and triangle budget from the quality level) as InstancedMesh
 //     per tree type and sub-mesh, refilled when the camera has moved REFILL_MOVE metres; only the
-//     innermost set (≤ R_SHADOW) casts shadows; both sets also stop at a triangle budget. Leaves and trunks sway a little in the wind.
+//     innermost set casts shadows (its own count/triangle budget, none on Low). Leaves and trunks sway a little in the wind.
 //   - impostors: every tree type rendered at startup from VIEWS azimuths into one atlas (orthographic
 //     camera, render target); every tree is a camera-facing quad picking the nearest view, grouped in
-//     IMP_CHUNK chunks that are frustum-culled, thinned beyond THIN_FROM and dropped beyond CULL_FROM.
+//     IMP_CHUNK chunks that are frustum-culled, thinned and dropped at per-level distances.
 //     Near 3D and impostor trees cross-fade with complementary screen-space dither, so there are no
 //     holes and no double trees at the boundary.
 //   - verge plants: grass tufts and flower clumps on grass land within ~55 m of the camera along the
 //     road, rebuilt from deterministic per-road-sample hashes as the camera moves.
 // Placement: landcover from the pack, a noisy treeline, slope limit, 9 m off the road centre, denser
-// close to the road where it matters most.
+// close to the road where it matters most; never on building footprints (+3 m) or side roads (w/2 + 2 m).
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -26,10 +26,11 @@ const PLANTS_URL = new URL('./assets/models/ground-plants.glb', import.meta.url)
 
 const TYPES = ['Pine_5', 'Pine_4', 'Pine_2', 'CommonTree_5', 'CommonTree_3'];
 const LARCH = 0, SPRUCE_A = 1, SPRUCE_B = 2, BROAD_A = 3, BROAD_B = 4;
-const R3D_MAX = 115, R_SHADOW = 45, CAP_3D = 125, CAP_SHADOW = 40, TRI_3D = 190000, TRI_SHADOW = 60000, REFILL_MOVE = 12, FADE = 12;
-const IMP_CHUNK = 1024, THIN_FROM = 6000, CULL_FROM = 13500, THIN_KEEP = 0.34;
+// budgets and distances come from the quality level (quality.js); these are the allocation maxima
+const MAX_CAP_3D = 160, MAX_CAP_SHADOW = 60, REFILL_MOVE = 12, FADE = 12;
+const IMP_CHUNK = 1024;
 const VIEWS = 8, CELL = 256, PAD = 0.03;
-const PLANT_R = 55, PLANT_MOVE = 4, CAP_GRASS = 170, CAP_FLOWER = 34;
+const PLANT_MOVE = 4, CAP_GRASS = 170, CAP_FLOWER = 34;
 
 // species tints (multiplied with the leaf texture): spruce dark blue-green, larch light, broadleaf
 const TINT = [[0.9, 0.95, 0.62], [0.54, 0.69, 0.6], [0.57, 0.71, 0.6], [0.62, 0.72, 0.5], [0.58, 0.68, 0.48]];
@@ -40,6 +41,15 @@ float cathillDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.0671
 
 export function buildForests(ctx) {
     const { scene, renderer, pack, near, far, groundAt, nearestRoad, route } = ctx;
+    let R3D_MAX, R_SHADOW, CAP_3D, CAP_SHADOW, TRI_3D, TRI_SHADOW, THIN_FROM, CULL_FROM, THIN_KEEP, PLANT_R;
+    const uThin = { value: 6000 };
+    function applyQuality(q) {
+        ({ radius: R3D_MAX, shadowRadius: R_SHADOW, tris: TRI_3D, shadowTris: TRI_SHADOW } = q.trees);
+        CAP_3D = Math.min(MAX_CAP_3D, q.trees.cap); CAP_SHADOW = Math.min(MAX_CAP_SHADOW, q.trees.shadowCap);
+        ({ thinFrom: THIN_FROM, cullFrom: CULL_FROM, keep: THIN_KEEP } = q.impostors);
+        PLANT_R = q.plants.radius; uThin.value = THIN_FROM;
+    }
+    applyQuality(ctx.quality);
     const r = rng(11);
     const lcAt = (G, lc, x, z) => { const i = Math.round((x - G.x0) / G.sp), j = Math.round((z - G.z0) / G.sp); return (i < 0 || j < 0 || i >= G.nx || j >= G.nz) ? 0 : lc[j * G.nx + i]; };
     const treeLine = (x, z) => 1950 + vnoise(x / 400, z / 400) * 250;
@@ -68,6 +78,52 @@ export function buildForests(ctx) {
     }
     const roadDistAt = (x, z) => { const i = Math.round((x - near.x0) / near.sp), j = Math.round((z - near.z0) / near.sp); return (i < 0 || j < 0 || i >= near.nx || j >= near.nz) ? 1e9 : roadDist[j * near.nx + i]; };
 
+
+    // keep-out mask for buildings (footprint + 3 m) and side roads (half width + 2 m, tunnels skipped):
+    // one bit per 4 m cell over the backdrop extent, so the per-tree test is a single lookup
+    const BM = 4, bx0 = far.x0, bz0 = far.z0, bnx = Math.ceil(far.nx * far.sp / BM) + 1, bnz = Math.ceil(far.nz * far.sp / BM) + 1;
+    const blockBits = new Uint8Array((bnx * bnz + 7) >> 3);
+    const markCells = (minX, minZ, maxX, maxZ, test) => {
+        const i0 = Math.max(0, Math.floor((minX - bx0) / BM)), i1 = Math.min(bnx - 1, Math.ceil((maxX - bx0) / BM));
+        const j0 = Math.max(0, Math.floor((minZ - bz0) / BM)), j1 = Math.min(bnz - 1, Math.ceil((maxZ - bz0) / BM));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+            if (!test(bx0 + i * BM, bz0 + j * BM)) continue;
+            const k = j * bnx + i; blockBits[k >> 3] |= 1 << (k & 7);
+        }
+    };
+    const segD2 = (px, pz, ax, az, bx, bz) => {
+        const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = l2 > 0 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+        return (px - ax - t * dx) ** 2 + (pz - az - t * dz) ** 2;
+    };
+    for (const b of ctx.meta.buildings || []) {
+        const q = b.p; if (!q || q.length < 6) continue;
+        let minX = 1e9, minZ = 1e9, maxX = -1e9, maxZ = -1e9;
+        for (let k = 0; k < q.length; k += 2) { minX = Math.min(minX, q[k]); maxX = Math.max(maxX, q[k]); minZ = Math.min(minZ, q[k + 1]); maxZ = Math.max(maxZ, q[k + 1]); }
+        const C = 3 + BM * 0.5;
+        markCells(minX - C, minZ - C, maxX + C, maxZ + C, (x, z) => {
+            let inside = false, d2 = 1e18;
+            for (let k = 0, m = q.length - 2; k < q.length; m = k, k += 2) {
+                const ax = q[m], az = q[m + 1], cx = q[k], cz = q[k + 1];
+                if ((az > z) !== (cz > z) && x < (cx - ax) * (z - az) / (cz - az) + ax) inside = !inside;
+                d2 = Math.min(d2, segD2(x, z, ax, az, cx, cz));
+            }
+            return inside || d2 < C * C;
+        });
+    }
+    for (const rd of ctx.meta.roads || []) {
+        if (rd.t || !rd.p) continue;
+        const C = (rd.w || 4) / 2 + 2 + BM * 0.5, q = rd.p;
+        for (let k = 0; k + 3 < q.length; k += 2) {
+            const ax = q[k], az = q[k + 1], cx = q[k + 2], cz = q[k + 3];
+            markCells(Math.min(ax, cx) - C, Math.min(az, cz) - C, Math.max(ax, cx) + C, Math.max(az, cz) + C, (x, z) => segD2(x, z, ax, az, cx, cz) < C * C);
+        }
+    }
+    const blocked = (x, z) => {
+        const i = Math.round((x - bx0) / BM), j = Math.round((z - bz0) / BM);
+        if (i < 0 || j < 0 || i >= bnx || j >= bnz) return false;
+        const k = j * bnx + i; return (blockBits[k >> 3] >> (k & 7)) & 1;
+    };
+
     // ── placement ──
     const P = { x: [], y: [], z: [], s: [], sy: [], rot: [], type: [], col: [], near: [] };
     const place = (x, z, y, scale, type, isNear) => {
@@ -88,7 +144,7 @@ export function buildForests(ctx) {
     const tryTree = (x, z, c, isNear) => {
         const y = groundAt(x, z), tl = treeLine(x, z);
         if (y > tl || slopeAt(x, z) > 1.1) return;
-        if (nearestRoad(x, z, 9).i >= 0) return;
+        if (blocked(x, z) || nearestRoad(x, z, 9).i >= 0) return;
         if (c === 4) { place(x, z, y, 1.0 + r() * 0.4, r() < 0.5 ? BROAD_A : BROAD_B, isNear); return; }
         const type = species(x, z, y);
         const sc = c === 7 ? 0.45 + r() * 0.35 : c === 0 || c === 5 ? sizeFor(type, y, tl) * 0.85 : sizeFor(type, y, tl);
@@ -118,7 +174,7 @@ export function buildForests(ctx) {
         if (near.contains(jx, jz)) continue;
         const c = lcAt(far, pack.data.farLC, jx, jz);
         if (c !== 1 || r() > 0.85) continue;
-        const y = far.at(jx, jz), tl = treeLine(jx, jz); if (y > tl) continue;
+        const y = far.at(jx, jz), tl = treeLine(jx, jz); if (y > tl || blocked(jx, jz)) continue;
         const type = species(jx, jz, y); place(jx, jz, y, sizeFor(type, y, tl) * 1.15, type, false);
     }
     const total = P.x.length;
@@ -196,6 +252,11 @@ export function buildForests(ctx) {
 
     function buildTrees(gltf) {
         const models = TYPES.map(n => modelParts(gltf.scene, n));
+        for (const parts of models) for (const p of parts) {   // broadleaf bark: less red, more grey-brown
+            if (!/bark/i.test(p.material.name) || !p.geometry.attributes.color) continue;
+            const c = p.geometry.attributes.color;
+            for (let i = 0; i < c.count; i++) c.setXYZ(i, c.getX(i) * 0.62, c.getY(i) * 0.72, c.getZ(i) * 0.85);
+        }
         // conifer trunks: the modelled bark (0.5–2.9k triangles, hidden under the crown) becomes a
         // straight tapered spruce trunk of 14 triangles using the same bark material
         models.forEach((parts, t) => {
@@ -205,7 +266,7 @@ export function buildForests(ctx) {
             const top = leaf.geometry.boundingBox.max.y * 0.8, g = new THREE.CylinderGeometry(0.035, 0.24, top + 0.3, 7, 1, true);
             g.translate(0, (top - 0.3) / 2, 0);
             const n = g.attributes.position.count, c = new Float32Array(n * 3);
-            for (let i = 0; i < n; i++) c.set([0.36, 0.34, 0.33], i * 3);
+            for (let i = 0; i < n; i++) c.set([0.27, 0.31, 0.37], i * 3);   // pulls the red-brown bark map towards grey-brown spruce bark
             g.setAttribute('color', new THREE.BufferAttribute(c, 3));
             bark.geometry = g;
         });
@@ -243,7 +304,7 @@ export function buildForests(ctx) {
                     scene.add(im); return im;
                 });
             };
-            sets[t] = { inner: mk(CAP_SHADOW, true), outer: mk(CAP_3D, false) };
+            sets[t] = { inner: mk(MAX_CAP_SHADOW, true), outer: mk(MAX_CAP_3D, false) };
         });
         // impostor atlas: VIEWS azimuths × tree types, rendered unlit (albedo × vertex colour)
         const atlas = new THREE.WebGLRenderTarget(VIEWS * CELL, TYPES.length * CELL, {
@@ -281,13 +342,13 @@ export function buildForests(ctx) {
         // impostor material: Lambert with a billboarding vertex stage and fake rounded normals
         const impMat = new THREE.MeshLambertMaterial({ map: atlas.texture, alphaTest: 0.38, side: THREE.DoubleSide });
         impMat.onBeforeCompile = sh => {
-            sh.uniforms.uR3d = uR3d; sh.uniforms.uTypeSize = { value: sizes }; sh.uniforms.uAtlasSize = { value: new THREE.Vector2(VIEWS * CELL, TYPES.length * CELL) };
-            sh.vertexShader = `uniform float uR3d;\nuniform vec4 uTypeSize[${TYPES.length}];\nattribute vec2 aInfo;\nvarying float vFade;\n` + sh.vertexShader
+            sh.uniforms.uR3d = uR3d; sh.uniforms.uThin = uThin; sh.uniforms.uTypeSize = { value: sizes }; sh.uniforms.uAtlasSize = { value: new THREE.Vector2(VIEWS * CELL, TYPES.length * CELL) };
+            sh.vertexShader = `uniform float uR3d;\nuniform float uThin;\nuniform vec4 uTypeSize[${TYPES.length}];\nattribute vec2 aInfo;\nvarying float vFade;\n` + sh.vertexShader
                 .replace('#include <uv_vertex>', `#include <uv_vertex>
                     vec3 iPos = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
                     float iSx = length(instanceMatrix[0].xyz), iSy = length(instanceMatrix[1].xyz);
                     float camD = distance(iPos.xz, cameraPosition.xz);
-                    float grow = 1.0 + 0.5 * smoothstep(${(THIN_FROM - 600).toFixed(1)}, ${(THIN_FROM + 1500).toFixed(1)}, camD);
+                    float grow = 1.0 + 0.5 * smoothstep(uThin - 600.0, uThin + 1500.0, camD);
                     vec2 tc = cameraPosition.xz - iPos.xz; tc /= max(length(tc), 1e-3);
                     vec3 bbRight = vec3(tc.y, 0.0, -tc.x);
                     int ty = int(aInfo.y + 0.5);
@@ -331,7 +392,7 @@ export function buildForests(ctx) {
             g.setAttribute('aInfo', new THREE.InstancedBufferAttribute(info, 2));
             im.position.set(cx, 0, cz); im.updateMatrixWorld(); im.computeBoundingSphere();
             im.castShadow = false; im.receiveShadow = false;
-            im.userData = { cx, cz, full: list.length, thin: Math.max(1, Math.round(list.length * THIN_KEEP)) };
+            im.userData = { cx, cz, full: list.length };
             scene.add(im); impostors.push(im);
         }
     }
@@ -421,7 +482,7 @@ export function buildForests(ctx) {
         for (const p of plantCand) {
             const flower = hash2(p.i * 13 + p.k, 23) < 0.16;
             if (flower ? nf >= CAP_FLOWER : ng >= CAP_GRASS) continue;
-            if (nearestRoad(p.x, p.z, ROAD_HALF + 0.9).i >= 0) continue;   // another switchback
+            if (blocked(p.x, p.z) || nearestRoad(p.x, p.z, ROAD_HALF + 0.9).i >= 0) continue;   // houses, side roads, another switchback
             const y = groundAt(p.x, p.z), s = flower ? 0.22 + p.h * 0.18 : 0.34 + p.h * 0.32;
             q4.setFromAxisAngle(up, hash2(p.i, p.k) * 6.283); sc.set(s, s * (0.8 + hash2(p.k, p.i) * 0.4), s); ps.set(p.x, y - 0.04, p.z);
             mm.compose(ps, q4, sc);
@@ -449,7 +510,7 @@ export function buildForests(ctx) {
         if ((cx - lastCx) ** 2 + (cz - lastCz) ** 2 > REFILL_MOVE * REFILL_MOVE) { lastCx = cx; lastCz = cz; refill(cx, cz); }
         for (const im of impostors) {
             const u = im.userData, d = Math.max(0, Math.hypot(u.cx - cx, u.cz - cz) - IMP_CHUNK * 0.7);
-            const n = d > CULL_FROM ? 0 : d > THIN_FROM ? u.thin : u.full;
+            const n = d > CULL_FROM ? 0 : d > THIN_FROM ? Math.max(1, Math.round(u.full * THIN_KEEP)) : u.full;
             im.count = n; im.visible = n > 0;
         }
         if (plantsReady && (cx - lastPx) ** 2 + (cz - lastPz) ** 2 > PLANT_MOVE * PLANT_MOVE) {
@@ -460,5 +521,6 @@ export function buildForests(ctx) {
     }
 
     globalThis.__cathillForest = stats;   // diagnostics
+    (ctx.onQuality ||= []).push((level, q) => { applyQuality(q); lastCx = lastCz = lastPx = lastPz = 1e9; });
     return { total, chunks: chunks.size, stats, update };
 }

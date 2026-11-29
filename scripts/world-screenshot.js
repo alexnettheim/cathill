@@ -17,7 +17,7 @@ const { chromium } = require('playwright');
     await p.waitForFunction(() => window.__cathillWorld.bridge.raw(), null, { timeout: 30000 });
     await p.evaluate(() => { setInterval(() => { window.dispatchEvent(new CustomEvent('power', { detail: { data: window.__pw ?? 150 } })); window.dispatchEvent(new CustomEvent('cadence', { detail: { data: 85 } })); }, 250); });
     await p.waitForTimeout(1500);
-    await p.evaluate(() => document.querySelector('#watch-start').click());
+    await p.evaluate(() => document.querySelector('#watch-start').dispatchEvent(new PointerEvent('pointerup')));   // Auuki's watch listens for pointerup, not click
     await p.waitForFunction(() => window.__cathillWorld.bridge.raw()?.watchStatus === 'started', null, { timeout: 30000 }).catch(() => console.log('not started'));
     for (let k = 0; k < 20; k++) {
       await p.evaluate(d => window.dispatchEvent(new CustomEvent('distance', { detail: { data: +d } })), dist);

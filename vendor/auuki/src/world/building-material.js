@@ -75,6 +75,7 @@ vBUv = uv; vBMat = aBMat; vBGeo = aBGeo; vBTint = aBTint;`;
 const FRAG_HEAD = `
 uniform highp sampler2DArray uBAlb; uniform highp sampler2DArray uBNrm; uniform highp sampler2DArray uBArm;
 uniform float uBPlasterGain;
+uniform float uBWinDist;
 varying vec2 vBUv; flat varying vec4 vBMat; flat varying vec4 vBGeo; flat varying vec3 vBTint;
 const float BTILE[8] = float[8](2.6, 2.2, 2.4, 18.0, 2.0, 2.4, 2.2, 3.0);
 float bHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -101,7 +102,7 @@ vec3 bCol = bAlb * bTint * mix(1.0, bArm.r, 0.6);
 float bRough = bArm.g, bMetal = bArm.b, bFlat = 0.0;
 float seed = vBMat.w;
 int st = int(vBMat.z + 0.5);
-if (bWall && st >= 1 && st <= 3 && bi_ != 3) {
+if (bWall && st >= 1 && st <= 3 && bi_ != 3 && length(vViewPosition) < uBWinDist) {
     float bay = st == 3 ? 2.7 : (st == 2 ? 2.8 : 3.0);
     float fh = 2.9;
     float u = vBUv.x;
@@ -168,7 +169,7 @@ diffuseColor.rgb = bCol * (0.92 + 0.16 * fract(seed * 0.618));
 
 export function createBuildingMaterial(renderer) {
     const [alb, nrm, arm] = placeholders();
-    const uniforms = { uBAlb: { value: alb }, uBNrm: { value: nrm }, uBArm: { value: arm }, uBPlasterGain: { value: 1 / 0.55 } };
+    const uniforms = { uBAlb: { value: alb }, uBNrm: { value: nrm }, uBArm: { value: arm }, uBPlasterGain: { value: 1 / 0.55 }, uBWinDist: { value: 1e5 } };
     const dummy = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1); dummy.needsUpdate = true;
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 1, normalMap: dummy });
     mat.onBeforeCompile = sh => {
@@ -186,6 +187,7 @@ vec3 mapN = texture(uBNrm, vec3(bTuv, bLayer)).xyz * 2.0 - 1.0;
 mapN.xy *= 1.0 - bFlat;
 normal = normalize(tbn * mapN);`);
     };
+    mat.userData.uniforms = uniforms;   // quality hook (uBWinDist)
     mat.customProgramCacheKey = () => 'cathill-building-v1';
     const aniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
     loadArrays(aniso).then(({ tex, plasterMean }) => {
