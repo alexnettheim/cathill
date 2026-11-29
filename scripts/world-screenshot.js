@@ -1,21 +1,43 @@
-// Dev helper: screenshot the Ride page with the 3D world on. Serve dist on :4173 first.
-// usage: [BASE_URL=http://127.0.0.1:4173] SHOT_DIR=/some/dir node scripts/world-screenshot.js <distance_m> <camera 0..3> <name> [width] [height]
+// Dev helper: screenshots of the 3D world on the built Ride page (serve dist first, default :4173).
+// usage: [BASE_URL=http://127.0.0.1:4173] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
+// Feeds trainer power so Auuki's watch starts, jumps Auuki's distance, hides the page UI unless UI=1.
 const { chromium } = require('playwright');
 (async () => {
-  const [,, dist = '6000', cam = '0', out = 'w2', w = '1440', h = '900'] = process.argv;
+  const [,, dir, ...specs] = process.argv;
   const b = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-  const ctx = await b.newContext({ viewport: { width: +w, height: +h }, deviceScaleFactor: 1 });
-  await ctx.addInitScript(c => localStorage.setItem('cathill-world:v1', JSON.stringify({ enabled: true, route: 'alpe-dhuez', camera: +c, gps: false })), cam);
-  const p = await ctx.newPage();
-  p.on('pageerror', e => console.log('PAGEERR', e.message));
-  await p.goto((process.env.BASE_URL || 'http://127.0.0.1:4173') + '/ride/index.html?world-sim');
-  await p.waitForFunction(() => window.__cathillWorld, null, { timeout: 120000 });
-  await p.evaluate(() => document.querySelector('compatibility-check')?.remove());
-  await p.evaluate(() => document.querySelector('#watch-start').click());
-  await p.waitForTimeout(1500);
-  await p.evaluate(d => window.dispatchEvent(new CustomEvent('distance', { detail: { data: +d } })), dist);
-  await p.waitForTimeout(5000);
-  await p.screenshot({ path: require('path').resolve(process.env.SHOT_DIR || '.', `${out}.png`) });
-  console.log(JSON.stringify(await p.evaluate(() => ({ ...window.__cathillWorld.info(), db: window.__cathillWorld.bridge.raw() && { d: window.__cathillWorld.bridge.raw().distance, v: window.__cathillWorld.bridge.raw().speedVirtual, slope: window.__cathillWorld.bridge.raw().slopeTarget, mode: window.__cathillWorld.bridge.raw().mode, p: window.__cathillWorld.bridge.raw().power } }))));
+  for (const spec of specs) {
+    const [dist, cam, name] = spec.split(':');
+    const ctx = await b.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+    await ctx.addInitScript(c => localStorage.setItem('cathill-world:v1', JSON.stringify({ enabled: true, route: 'alpe-dhuez', camera: +c, gps: false })), cam);
+    const p = await ctx.newPage();
+    p.on('console', m => { const t = m.text(); if (/\[world\]|error|warn/i.test(t)) console.log('CONSOLE', t.slice(0, 400)); });
+    p.on('pageerror', e => console.log('PAGEERR', e.stack));
+    await p.goto((process.env.BASE_URL || 'http://127.0.0.1:4173') + '/ride/index.html' + (process.env.SIM ? '?world-sim' : ''));
+    await p.waitForFunction(() => window.__cathillWorld, null, { timeout: 180000 });
+    await p.waitForFunction(() => window.__cathillWorld.bridge.raw(), null, { timeout: 30000 });
+    await p.evaluate(() => { setInterval(() => { window.dispatchEvent(new CustomEvent('power', { detail: { data: window.__pw ?? 150 } })); window.dispatchEvent(new CustomEvent('cadence', { detail: { data: 85 } })); }, 250); });
+    await p.waitForTimeout(1500);
+    await p.evaluate(() => document.querySelector('#watch-start').click());
+    await p.waitForFunction(() => window.__cathillWorld.bridge.raw()?.watchStatus === 'started', null, { timeout: 30000 }).catch(() => console.log('not started'));
+    for (let k = 0; k < 20; k++) {
+      await p.evaluate(d => window.dispatchEvent(new CustomEvent('distance', { detail: { data: +d } })), dist);
+      await p.waitForTimeout(700);
+      const d = await p.evaluate(() => window.__cathillWorld.bridge.raw()?.distance ?? -1);
+      if (k % 10 === 9) console.log('dbg', k, d, await p.evaluate(() => window.__cathillWorld.bridge.raw()?.watchStatus));
+      if (Math.abs(d - dist) < 60) { await p.evaluate(() => { window.__pw = 0; }); break; }
+    }
+    if (!process.env.UI) await p.addStyleTag({ content: 'body > *:not(#world-root) { visibility: hidden !important; } #world-root { visibility: visible !important; }' });
+    await p.waitForTimeout(+(process.env.WAIT || 6000));
+    await p.screenshot({ path: require('path').resolve(dir, `${name}.png`) });
+    console.log(name, JSON.stringify(await p.evaluate(() => ({ ...window.__cathillWorld.info(), d: window.__cathillWorld.bridge.raw()?.distance }))));
+    if (process.env.MEASURE) {
+      const a = await p.evaluate(() => window.__cathillWorld.info());
+      await p.evaluate(() => window.__cathillWorld.buildings.meshes.forEach(m => { m.parent.visible = false; }));
+      await p.waitForTimeout(4000);
+      const b2 = await p.evaluate(() => window.__cathillWorld.info());
+      console.log(name, 'BUILDINGS calls', a.calls - b2.calls, 'tris', a.triangles - b2.triangles);
+    }
+    await ctx.close();
+  }
   await b.close();
 })();

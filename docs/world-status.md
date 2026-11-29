@@ -27,7 +27,7 @@ npm run build:ride          # Parcel build into dist/ride (commit dist/ride too,
 npm test                    # maintained tests incl. vendor/auuki/test/world
 npm run test:world          # browser end-to-end data path (Playwright + software WebGL, ~75 s)
 ```
-Screenshots: `SHOT_DIR=<scratchpad> node scripts/world-screenshot.js <distance_m> <camera 0..3> <name>` (serve `dist` on :4173 first:
+Screenshots: `node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...` (UI=1 keeps the Ride page; BASE_URL for another port) (serve `dist` on :4173 first:
 `python3 -m http.server 4173 --bind 127.0.0.1 --directory dist`). Software WebGL runs ~1 fps here, so
 fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, shadows near rider only).
 
