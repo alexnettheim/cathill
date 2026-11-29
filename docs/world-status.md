@@ -70,3 +70,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 10:22 UTC — usage limit paused work ~07:00–10:20; resumed routes (Ventoux, Stelvio, picker) and terrain finishing (quality hooks, roof tone, shoulder notch) agents.
 - 10:25 UTC — merged terrain quality levels, lighter slate/metal roofs, road fold fix at tight bends. TODO after routes merge: smooth route centreline in build-route.js (2 m samples have 30° kinks).
 - 10:40 UTC — merged routes: Mont Ventoux (21.5 km, +1577 m), Stelvio (25.1 km, +1842 m, 49 hairpins), HUD route picker, destroy/remount, optional routeId in handoff, gzip+delta packs (v2). 149 tests, e2e 10/10.
+- 10:53 UTC — merged terrain LOD-below-road, per-route palette (Ventoux limestone), snowline 3050 m, no duplicate OSM strip over the route.
