@@ -14,7 +14,7 @@
 //   - verge plants: grass tufts and flower clumps on grass land within ~55 m of the camera along the
 //     road, rebuilt from deterministic per-road-sample hashes as the camera moves.
 // Placement: landcover from the pack, a noisy treeline, slope limit, 9 m off the road centre, denser
-// close to the road where it matters most.
+// close to the road where it matters most; never on building footprints (+3 m) or side roads (w/2 + 2 m).
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -68,6 +68,52 @@ export function buildForests(ctx) {
     }
     const roadDistAt = (x, z) => { const i = Math.round((x - near.x0) / near.sp), j = Math.round((z - near.z0) / near.sp); return (i < 0 || j < 0 || i >= near.nx || j >= near.nz) ? 1e9 : roadDist[j * near.nx + i]; };
 
+
+    // keep-out mask for buildings (footprint + 3 m) and side roads (half width + 2 m, tunnels skipped):
+    // one bit per 4 m cell over the backdrop extent, so the per-tree test is a single lookup
+    const BM = 4, bx0 = far.x0, bz0 = far.z0, bnx = Math.ceil(far.nx * far.sp / BM) + 1, bnz = Math.ceil(far.nz * far.sp / BM) + 1;
+    const blockBits = new Uint8Array((bnx * bnz + 7) >> 3);
+    const markCells = (minX, minZ, maxX, maxZ, test) => {
+        const i0 = Math.max(0, Math.floor((minX - bx0) / BM)), i1 = Math.min(bnx - 1, Math.ceil((maxX - bx0) / BM));
+        const j0 = Math.max(0, Math.floor((minZ - bz0) / BM)), j1 = Math.min(bnz - 1, Math.ceil((maxZ - bz0) / BM));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+            if (!test(bx0 + i * BM, bz0 + j * BM)) continue;
+            const k = j * bnx + i; blockBits[k >> 3] |= 1 << (k & 7);
+        }
+    };
+    const segD2 = (px, pz, ax, az, bx, bz) => {
+        const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = l2 > 0 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+        return (px - ax - t * dx) ** 2 + (pz - az - t * dz) ** 2;
+    };
+    for (const b of ctx.meta.buildings || []) {
+        const q = b.p; if (!q || q.length < 6) continue;
+        let minX = 1e9, minZ = 1e9, maxX = -1e9, maxZ = -1e9;
+        for (let k = 0; k < q.length; k += 2) { minX = Math.min(minX, q[k]); maxX = Math.max(maxX, q[k]); minZ = Math.min(minZ, q[k + 1]); maxZ = Math.max(maxZ, q[k + 1]); }
+        const C = 3 + BM * 0.5;
+        markCells(minX - C, minZ - C, maxX + C, maxZ + C, (x, z) => {
+            let inside = false, d2 = 1e18;
+            for (let k = 0, m = q.length - 2; k < q.length; m = k, k += 2) {
+                const ax = q[m], az = q[m + 1], cx = q[k], cz = q[k + 1];
+                if ((az > z) !== (cz > z) && x < (cx - ax) * (z - az) / (cz - az) + ax) inside = !inside;
+                d2 = Math.min(d2, segD2(x, z, ax, az, cx, cz));
+            }
+            return inside || d2 < C * C;
+        });
+    }
+    for (const rd of ctx.meta.roads || []) {
+        if (rd.t || !rd.p) continue;
+        const C = (rd.w || 4) / 2 + 2 + BM * 0.5, q = rd.p;
+        for (let k = 0; k + 3 < q.length; k += 2) {
+            const ax = q[k], az = q[k + 1], cx = q[k + 2], cz = q[k + 3];
+            markCells(Math.min(ax, cx) - C, Math.min(az, cz) - C, Math.max(ax, cx) + C, Math.max(az, cz) + C, (x, z) => segD2(x, z, ax, az, cx, cz) < C * C);
+        }
+    }
+    const blocked = (x, z) => {
+        const i = Math.round((x - bx0) / BM), j = Math.round((z - bz0) / BM);
+        if (i < 0 || j < 0 || i >= bnx || j >= bnz) return false;
+        const k = j * bnx + i; return (blockBits[k >> 3] >> (k & 7)) & 1;
+    };
+
     // ── placement ──
     const P = { x: [], y: [], z: [], s: [], sy: [], rot: [], type: [], col: [], near: [] };
     const place = (x, z, y, scale, type, isNear) => {
@@ -88,7 +134,7 @@ export function buildForests(ctx) {
     const tryTree = (x, z, c, isNear) => {
         const y = groundAt(x, z), tl = treeLine(x, z);
         if (y > tl || slopeAt(x, z) > 1.1) return;
-        if (nearestRoad(x, z, 9).i >= 0) return;
+        if (blocked(x, z) || nearestRoad(x, z, 9).i >= 0) return;
         if (c === 4) { place(x, z, y, 1.0 + r() * 0.4, r() < 0.5 ? BROAD_A : BROAD_B, isNear); return; }
         const type = species(x, z, y);
         const sc = c === 7 ? 0.45 + r() * 0.35 : c === 0 || c === 5 ? sizeFor(type, y, tl) * 0.85 : sizeFor(type, y, tl);
@@ -118,7 +164,7 @@ export function buildForests(ctx) {
         if (near.contains(jx, jz)) continue;
         const c = lcAt(far, pack.data.farLC, jx, jz);
         if (c !== 1 || r() > 0.85) continue;
-        const y = far.at(jx, jz), tl = treeLine(jx, jz); if (y > tl) continue;
+        const y = far.at(jx, jz), tl = treeLine(jx, jz); if (y > tl || blocked(jx, jz)) continue;
         const type = species(jx, jz, y); place(jx, jz, y, sizeFor(type, y, tl) * 1.15, type, false);
     }
     const total = P.x.length;
@@ -196,6 +242,11 @@ export function buildForests(ctx) {
 
     function buildTrees(gltf) {
         const models = TYPES.map(n => modelParts(gltf.scene, n));
+        for (const parts of models) for (const p of parts) {   // broadleaf bark: less red, more grey-brown
+            if (!/bark/i.test(p.material.name) || !p.geometry.attributes.color) continue;
+            const c = p.geometry.attributes.color;
+            for (let i = 0; i < c.count; i++) c.setXYZ(i, c.getX(i) * 0.62, c.getY(i) * 0.72, c.getZ(i) * 0.85);
+        }
         // conifer trunks: the modelled bark (0.5–2.9k triangles, hidden under the crown) becomes a
         // straight tapered spruce trunk of 14 triangles using the same bark material
         models.forEach((parts, t) => {
@@ -205,7 +256,7 @@ export function buildForests(ctx) {
             const top = leaf.geometry.boundingBox.max.y * 0.8, g = new THREE.CylinderGeometry(0.035, 0.24, top + 0.3, 7, 1, true);
             g.translate(0, (top - 0.3) / 2, 0);
             const n = g.attributes.position.count, c = new Float32Array(n * 3);
-            for (let i = 0; i < n; i++) c.set([0.36, 0.34, 0.33], i * 3);
+            for (let i = 0; i < n; i++) c.set([0.27, 0.31, 0.37], i * 3);   // pulls the red-brown bark map towards grey-brown spruce bark
             g.setAttribute('color', new THREE.BufferAttribute(c, 3));
             bark.geometry = g;
         });
@@ -421,7 +472,7 @@ export function buildForests(ctx) {
         for (const p of plantCand) {
             const flower = hash2(p.i * 13 + p.k, 23) < 0.16;
             if (flower ? nf >= CAP_FLOWER : ng >= CAP_GRASS) continue;
-            if (nearestRoad(p.x, p.z, ROAD_HALF + 0.9).i >= 0) continue;   // another switchback
+            if (blocked(p.x, p.z) || nearestRoad(p.x, p.z, ROAD_HALF + 0.9).i >= 0) continue;   // houses, side roads, another switchback
             const y = groundAt(p.x, p.z), s = flower ? 0.22 + p.h * 0.18 : 0.34 + p.h * 0.32;
             q4.setFromAxisAngle(up, hash2(p.i, p.k) * 6.283); sc.set(s, s * (0.8 + hash2(p.k, p.i) * 0.4), s); ps.set(p.x, y - 0.04, p.z);
             mm.compose(ps, q4, sc);
