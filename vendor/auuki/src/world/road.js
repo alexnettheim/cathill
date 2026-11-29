@@ -19,15 +19,50 @@ function loadSet(name, aniso) {
     }
     return out;
 }
+// Shared by the climbed road and the side-road ribbons (overlays.js), loaded once per renderer.
+const surfaceCache = new WeakMap();
+export function roadSurfaces(renderer) {
+    if (!surfaceCache.has(renderer)) {
+        const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+        surfaceCache.set(renderer, { asphalt: loadSet('asphalt', aniso), gravel: loadSet('gravel_edge', aniso) });
+    }
+    return surfaceCache.get(renderer);
+}
+
+// Breaks the 4 m tile repeat of a map/normalMap material whose uv.y runs along the strip in tiles:
+// a second sample rotated 180° and rescaled along v is cross-faded in by low-frequency noise along
+// the strip, so stains fade in and out instead of repeating. Strips map u into [ASPHALT_U0, ASPHALT_U1],
+// which leaves out the photo's long crack (columns ~0.06–0.20) in both samples.
+export const ASPHALT_U0 = 0.20, ASPHALT_U1 = 1.06;
+export function untile(sh) {
+    sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+float untileHash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+float untileNoise(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(untileHash(i), untileHash(i + 1.0), f); }`)
+        .replace('#include <map_fragment>', `
+float untileMix = 0.0; vec2 untileUv = vec2(0.0);
+#ifdef USE_MAP
+    untileMix = smoothstep(0.25, 0.75, untileNoise(vMapUv.y * 0.31 + 3.7) * 0.7 + untileNoise(vMapUv.y * 1.13) * 0.3);
+    untileUv = vec2(1.26 - vMapUv.x, 0.57 - vMapUv.y * 0.77);   // u mirrored about the strip centre
+    diffuseColor *= mix(texture2D(map, vMapUv), texture2D(map, untileUv), untileMix);
+#endif`)
+        .replace('#include <normal_fragment_maps>', `
+#ifdef USE_NORMALMAP_TANGENTSPACE
+    vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+    vec3 mapN2 = texture2D(normalMap, untileUv).xyz * 2.0 - 1.0; mapN2.xy = -mapN2.xy;   // 180° turn
+    mapN = normalize(mix(mapN, mapN2, untileMix));
+    mapN.xy *= normalScale;
+    normal = normalize(tbn * mapN);
+#endif`);
+}
 
 export function buildRoad({ scene, renderer, route, meta, groundAt }) {
     const { X, Z, Y, TX, TZ, K, STEP, N, L } = route;
 
     // ── road ribbon, gravel shoulders and skirts ──
-    // CC0 asphalt (u across, v along, 4 m repeat) with the paint drawn in the shader; gravel on the
+    // CC0 asphalt (u across the crack-free part of the photo, v along with a 5.5 m repeat) with the paint drawn in the shader; gravel on the
     // shoulders and skirts. aRoad = (metres from the centre line, metres along the road).
-    const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    const asphalt = loadSet('asphalt', aniso), gravel = loadSet('gravel_edge', aniso);
+    const { asphalt, gravel } = roadSurfaces(renderer);
     const roadMat = new THREE.MeshLambertMaterial({ map: asphalt.albedo, normalMap: asphalt.normal, normalScale: new THREE.Vector2(0.6, 0.6), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     roadMat.onBeforeCompile = sh => {
         sh.vertexShader = sh.vertexShader
@@ -46,6 +81,7 @@ float paint = max(edge, dash);
 float track = exp(-pow((rx - 1.55) / 0.45, 2.0));
 diffuseColor.rgb *= 1.0 - 0.10 * track;
 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * diffuseColor.g), paint * 0.92);`);
+        untile(sh);   // after the paint code is placed behind the map chunk it replaces
     };
     const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const skirtMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xa49a88), side: THREE.DoubleSide });
@@ -54,7 +90,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
         for (let i = 0; i < N; i++) {
             const rx = -TZ[i], rz = TX[i], y = Y[i] + 0.06;
             pos.push(X[i] - rx * ROAD_HALF, y, Z[i] - rz * ROAD_HALF, X[i] + rx * ROAD_HALF, y, Z[i] + rz * ROAD_HALF);
-            uv.push(-ROAD_HALF / 4, i * STEP / 4, ROAD_HALF / 4, i * STEP / 4); rd.push(-ROAD_HALF, i * STEP, ROAD_HALF, i * STEP);
+            uv.push(ASPHALT_U0, i * STEP / 5.5, ASPHALT_U1, i * STEP / 5.5); rd.push(-ROAD_HALF, i * STEP, ROAD_HALF, i * STEP);
             for (const sd of [-1, 1]) {   // gravel shoulder, then a skirt down to the ground
                 const ex = X[i] + rx * ROAD_HALF * sd, ez = Z[i] + rz * ROAD_HALF * sd;
                 sPos.push(ex, y - 0.01, ez, ex + rx * sd * 0.9, y - 0.12, ez + rz * sd * 0.9);

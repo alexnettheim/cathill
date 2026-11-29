@@ -59,7 +59,7 @@ export function createStage(root) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.72;
+    renderer.toneMappingExposure = 0.92;
     root.append(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -76,9 +76,9 @@ export function createStage(root) {
     scene.add(sky);
 
     // sky fill from above, warm bounce from the ground; shaded slopes keep ~40 % of sunlit radiance
-    scene.add(new THREE.HemisphereLight(srgb(0xcfe0ff), srgb(0x6d6a4e), 1.85));
+    scene.add(new THREE.HemisphereLight(srgb(0xd2e2ff), srgb(0x7f7a58), 2.3));
     // the sun follows the rider each frame, so a tight 120 m shadow frustum stays sharp
-    const sun = new THREE.DirectionalLight(srgb(0xfff0dc), 2.4);
+    const sun = new THREE.DirectionalLight(srgb(0xfff3e2), 2.9);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
     Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 50, far: 900 });
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;

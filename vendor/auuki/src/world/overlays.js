@@ -1,30 +1,57 @@
 // CATHILL World: side roads, paths and rivers from OpenStreetMap, draped on the terrain as ribbons.
+// Roads share the climbed road's asphalt (with the same anti-repeat sampling), tracks and paths
+// its gravel; one mesh per kind, so three draw calls in all.
 
 import * as THREE from 'three';
 import { srgb } from './util.js';
+import { roadSurfaces, untile, ASPHALT_U0, ASPHALT_U1 } from './road.js';
 
-export function buildRibbons({ scene, meta, near, groundAt }) {
-    const ribbons = (list, color, lift, maxW) => {
-        const p = [], ix = [];
+const SEG = 12;   // m, max spacing of draped vertices so the ribbon follows the ground between OSM nodes
+
+export function buildRibbons({ scene, renderer, meta, near, groundAt }) {
+    const ribbons = (list, mat, lift, maxW, tile, seg = SEG) => {
+        const p = [], uv = [], ix = [];
         for (const r of list) {
-            const pts = r.p, w = Math.min(maxW, r.w) / 2; if (pts.length < 4) continue;
+            const src = r.p, w = Math.min(maxW, r.w) / 2; if (src.length < 4) continue;
+            // densify
+            const pts = [src[0], src[1]];
+            for (let k = 2; k < src.length; k += 2) {
+                const x0 = src[k - 2], z0 = src[k - 1], x1 = src[k], z1 = src[k + 1];
+                const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / seg));
+                for (let s = 1; s <= n; s++) pts.push(x0 + (x1 - x0) * s / n, z0 + (z1 - z0) * s / n);
+            }
             const base = p.length / 3, n = pts.length / 2;
+            let along = 0;
             for (let k = 0; k < n; k++) {
                 const a = Math.max(0, k - 1) * 2, b = Math.min(n - 1, k + 1) * 2;
                 let dx = pts[b] - pts[a], dz = pts[b + 1] - pts[a + 1]; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
                 const x = pts[k * 2], z = pts[k * 2 + 1];
-                for (const sd of [-1, 1]) { const px = x - dz * w * sd, pz = z + dx * w * sd; p.push(px, groundAt(px, pz) + lift, pz); }
+                if (k) along += Math.hypot(x - pts[k * 2 - 2], z - pts[k * 2 - 1]);
+                for (const sd of [-1, 1]) {
+                    const px = x - dz * w * sd, pz = z + dx * w * sd;
+                    // the higher of edge and centre ground keeps the strip out of the slope on side-hills
+                    p.push(px, Math.max(groundAt(px, pz), groundAt(x, z) - w * 0.15) + lift, pz);
+                    uv.push(ASPHALT_U0 + (ASPHALT_U1 - ASPHALT_U0) * (sd + 1) / 2, along / tile);
+                }
                 if (k) { const q = base + (k - 1) * 2; ix.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
             }
         }
         if (!ix.length) return;
-        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); g.computeVertexNormals();
-        // polygon offset keeps the ribbon above the terrain it was sampled from, without z-fighting
-        const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide }));
-        m.receiveShadow = true; scene.add(m);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+        g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        g.setIndex(ix); g.computeVertexNormals();
+        const m = new THREE.Mesh(g, mat); m.receiveShadow = true; scene.add(m);
     };
+    // polygon offset keeps the ribbons above the terrain they were sampled from, without z-fighting
+    const po = { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide };
+    const { asphalt, gravel } = roadSurfaces(renderer);
+    const roadMat = new THREE.MeshLambertMaterial({ map: asphalt.albedo, normalMap: asphalt.normal, normalScale: new THREE.Vector2(0.5, 0.5), color: srgb(0xe4e4e4), ...po });
+    roadMat.onBeforeCompile = untile;
+    const pathMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xd8cdb4), ...po });
+    pathMat.onBeforeCompile = untile;
     const inCorr = r => r.p.length >= 4 && near.contains(r.p[0], r.p[1]);
-    ribbons((meta.roads || []).filter(r => inCorr(r) && !r.t && !['path', 'footway', 'steps', 'bridleway'].includes(r.k)), srgb(0x4a4b4d), 0.25, 9);
-    ribbons((meta.roads || []).filter(r => inCorr(r) && ['path', 'footway', 'track', 'bridleway'].includes(r.k)), srgb(0x9b8f74), 0.2, 3);
-    ribbons((meta.rivers || []), srgb(0x4f7f99), 0.35, 20);
+    ribbons((meta.roads || []).filter(r => inCorr(r) && !r.t && !['path', 'footway', 'steps', 'bridleway', 'track'].includes(r.k)), roadMat, 0.12, 9, 4);
+    ribbons((meta.roads || []).filter(r => inCorr(r) && ['path', 'footway', 'track', 'bridleway'].includes(r.k)), pathMat, 0.1, 3, 3);
+    ribbons((meta.rivers || []), new THREE.MeshLambertMaterial({ color: srgb(0x4f7f99), ...po }), 0.35, 20, 4, 1e9);   // rivers: OSM nodes only, as before
 }
