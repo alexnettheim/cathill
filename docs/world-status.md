@@ -50,7 +50,7 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
       windows, alpine chalet materials, LOD/merging per chunk
 - [x] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
 - [x] Trees avoid building footprints and side roads (vegetation.js)
-- [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
+- [x] Quality levels High/Medium/Low with auto downgrade + stats overlay (?world-stats); terrain/sky still to register ctx.onQuality
 - [x] SIM road feel: HUD "Road feel" (free rides only) + difficulty 50/75/100 %; bridge unit-tested (needs KICKR check)
 - [x] Real-hardware checklist: docs/world-hardware-test.md
 - [ ] Real-hardware checklist for the owner (KICKR Core ERG workout, then SIM free ride)
@@ -65,3 +65,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 06:17 UTC — merged terrain/road/sky (textured splat, per-vertex sky visibility + terrain shadow, asphalt + shader lines, height haze). e2e 10/10. Next: tonal balance (scene too dark from above), asphalt crack repetition, side-road look.
 - 06:20 UTC — merged trees-off-buildings/roads, slimmer rider arms, grey bark, pointerup start in screenshot helper. e2e 10/10 (782k tris, 167 calls).
 - 06:23 UTC — check-in: tone/road polish and quality-levels agents running. (Earlier log times corrected to commit times.)
+- 06:35 UTC — merged quality levels + auto downgrade + stats overlay; 138 tests, e2e 10/10.

@@ -19,7 +19,7 @@ This checklist covers what only the real trainer can prove. Use Chrome on the Ma
 | On a hairpin | Grade eases, speed rises a little |
 | Pause / resume | Rider freezes and continues from the same spot |
 | Interval changes | ERG target changes as usual; world unaffected |
-| 60 fps feel | Smooth motion; if it stutters, note the Mac model and whether it is plugged in |
+| 60 fps feel | Smooth motion. Open the ride with `?world-stats` (or press **Stats** in the world panel) to see fps, pixel ratio, quality level, draw calls and triangles. **Quality: Auto** steps High → Medium → Low if fps stays under 45; note which level it settles on, the Mac model and whether it is plugged in |
 | Finish and save | FIT file has distance and altitude gain matching the climb; with **GPS in activity** on, the map in intervals.icu shows the D211 to Alpe d'Huez (activity type virtual ride) |
 
 ## B. Free ride with road feel (SIM)
