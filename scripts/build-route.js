@@ -246,7 +246,7 @@ function buildingHeight(t) {
 async function main() {
   const args = process.argv.slice(2);
   const cfgPath = args.find(a => !a.startsWith("--"));
-  if (!cfgPath) { console.error("usage: build-route.js <route.json> [--no-osm | --osm-file=overpass.json] [--out=dir]"); process.exit(1); }
+  if (!cfgPath) { console.error("usage: build-route.js <route.json> [--no-osm | --osm-file=overpass.json] [--out=dir] [--print-bbox]"); process.exit(1); }
   const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
   const STEP = 2, NEAR_SP = cfg.corridorSpacing || 8, NEAR_MARGIN = cfg.corridorMargin || 900;
   const FAR_SIZE = cfg.farSize || 16000, FAR_SP = cfg.farSpacing || 50;
@@ -267,6 +267,7 @@ async function main() {
   far.nx = far.nz = Math.ceil(2 * farHalf / FAR_SP) + 1;
   const bboxLL = g => { const a = proj.toLonLat(g.x0, g.z0 + (g.nz - 1) * g.sp), b = proj.toLonLat(g.x0 + (g.nx - 1) * g.sp, g.z0); return [a[0], a[1], b[0], b[1]]; };
   const nearLL = bboxLL(near), farLL = bboxLL(far);
+  if (args.includes("--print-bbox")) { console.log(JSON.stringify({ near: nearLL, far: farLL })); return; }
 
   // 2. elevation samplers
   const eNear = await makeElevation(nearLL, cfg.nearZoom || 14);
@@ -275,9 +276,13 @@ async function main() {
   const hFar = (x, z) => { const [lo, la] = proj.toLonLat(x, z); return eFar(lo, la); };
 
   // 3. OSM features (optional)
-  let osm = null;
+  let osm = null, osmGenerator = "openstreetmap";
   const osmFile = args.find(a => a.startsWith("--osm-file="))?.slice(11);
-  if (osmFile) { osm = JSON.parse(fs.readFileSync(osmFile, "utf8")).elements; log(`osm (file): ${osm.length} elements`); }
+  if (osmFile) {
+    const doc = JSON.parse(fs.readFileSync(osmFile, "utf8"));
+    osm = doc.elements; if (doc.generator === "overture") osmGenerator = "overture";
+    log(`osm (file${osmGenerator === "overture" ? ", Overture" : ""}): ${osm.length} elements`);
+  }
   else if (!args.includes("--no-osm")) {
     try { osm = await fetchOSM(farLL, nearLL); log(`osm: ${osm.length} elements`); }
     catch (err) { log(`osm unavailable (${err.message}); using procedural landcover`); }
@@ -428,13 +433,14 @@ async function main() {
     near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
     far: { x0: far.x0, z0: far.z0, sp: FAR_SP, nx: far.nx, nz: far.nz },
     height: { base: qBase, scale: qScale },
-    landcover: { classes: LC, source: osm ? "openstreetmap" : "procedural" },
+    landcover: { classes: LC, source: osm ? osmGenerator : "procedural" },
     buildings: bOut,
     roads: roads.map(r => ({ p: round1(r.pts), w: r.w, k: r.kind, b: r.bridge ? 1 : 0, t: r.tunnel ? 1 : 0 })),
     rivers: rivers.map(r => ({ p: round1(r.pts), w: r.w })),
     places, peaks,
     attribution: [
       osm ? "Map data © OpenStreetMap contributors (ODbL)" : null,
+      osm && osmGenerator === "overture" ? "Overture Maps Foundation (ODbL/CDLA)" : null,
       "Elevation: AWS Terrain Tiles (Mapzen Terrarium; SRTM, EU-DEM and others)",
       cfg.gpx ? null : "Route: OSRM",
     ].filter(Boolean),
