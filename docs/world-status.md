@@ -105,3 +105,35 @@ vegetation and buildings; worth a look by their owners.
 - 15:52 UTC — merged Central Park (9.8 km loop), Prospect Park (5.4 km loop), Palomar South Grade (18.4 km, +1249 m); loop support (wrap, laps, HUD), followRoads routing on Overture roads for car-free drives, building height cap 600 m. 165 tests, e2e 10/10. Next: per-route tree species (parks deciduous, Palomar oak/chaparral), flush road on flat urban drives.
 - 16:02 UTC — merged realistic rider: MakeHuman athletic body (CC0 assets; npm package metadata says AGPL — compatible with the AGPL Auuki fork; see assets/LICENSES.md), shader kit, helmet/glasses/shoes, aero bike with clear coat and deep rims, ankling/hip rock/standing on steep high-power efforts; ~18.6k tris, 7 calls. 165 tests, e2e 10/10.
 - 16:10 UTC — merged per-route tree biomes (NYC parks broadleaf, Palomar oak/chaparral + conifers above 1400 m) and flush urban roads for the NYC loops. 165 tests, e2e 10/10. Palomar: raised road embankment at ~9 km being fixed in the builder.
+
+## Final summary (2026-11-29 20:25 UTC)
+Branch `claude/gracious-hypatia-rm95qk`, all work pushed. Verification at the last merge: `npm test`
+165 tests (163 pass, 2 skipped pre-existing), `npm run test:world` 10/10 browser end-to-end checks.
+
+**Hardware path (Auuki stays the source of truth):** the rider's position is Auuki's distance; road grade
+goes back as `slopeTarget` on a 4 Hz timer (ERG: speed model only; SIM via Road feel on free rides,
+trainer-only difficulty); the world stays out of SIM Auuki chose itself; safe resets on world off /
+route switch / build failure; optional GPS track in the FIT. Auuki fixes: rider weight now reaches the
+speed model; Parcel build reproducible (lockfile tracked). Not yet verified on a real KICKR —
+see docs/world-hardware-test.md.
+
+**Routes (7):** Alpe d'Huez, Mont Ventoux (Bédoin), Stelvio (Prato), Palomar South Grade, Central Park
+loop, Prospect Park loop — real elevation (AWS Terrarium), Overture/OSM buildings, land cover, roads and
+water; smoothed centrelines; loops with lap counting; HUD route picker; optional routeId in the handoff.
+
+**Graphics:** textured terrain with slope/altitude rules, sky visibility and ridge shadows, retaining
+walls, water, height haze, cumulus, 120 km horizon panorama; BeamNG-style buildings (roof types,
+shader windows/balconies); glb trees with impostors and per-route biomes; MakeHuman rider with shader
+kit and power-driven motion on a detailed aero bike; quality levels with auto downgrade and a stats
+overlay. Budgets met in software-rendered tests (≤ ~1.07 M tris, ≤ ~210 calls on High in checked views);
+real MacBook fps unmeasured.
+
+**Known issues / next:**
+- Palomar ~9 km: a switchback leg sits on a raised embankment (profile smoothing drifts above the DEM
+  where legs stack) — clamp smoothed profile to ±2 m of the DEM in build-route.js and rebuild.
+- Palomar near summit on High ≈ 330 draw calls (close to the 350 budget).
+- Calendar-side route picker deferred (Ride page Route ▾ and handoff routeId work).
+- Thin dark line at the kerb edge on NYC flush roads; Central Park lawns sparse-tree rule is generic.
+- Rider: no skin/fabric textures or face detail; MakeHuman npm package metadata says AGPL (assets CC0
+  per MakeHuman; compatible with the AGPL Auuki fork either way).
+- First real-hardware session: run docs/world-hardware-test.md and note Quality: Auto's chosen level.
