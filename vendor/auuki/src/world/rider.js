@@ -21,6 +21,7 @@ const RIDER_URL = new URL('./assets/models/rider.glb', import.meta.url);
 
 // ── bike geometry (bike space: +Z forward, +Y up, rider's right side is −X) ──
 const WHEEL_R = 0.34, CRANK = 0.1725;
+const ARM_SLIM = 0.38;   // fraction removed from the upper-arm girth
 const BB = V3(0, 0.27, 0), RH = V3(0, WHEEL_R, -0.405), FH = V3(0, WHEEL_R, 0.595);
 const SEAT_DIR = V3(0, Math.sin(THREE.MathUtils.degToRad(73.5)), -Math.cos(THREE.MathUtils.degToRad(73.5)));
 const ST_TOP = BB.clone().addScaledVector(SEAT_DIR, 0.53);
@@ -205,7 +206,7 @@ export function createRider() {
             if (y > neckY + 0.02 || (y > neckY - 0.03 && ax < 0.07)) return C.skin;              // head and neck
             if (ax > shoulderX + 0.03 && y > hipY + 0.2) {                                         // arms (T-pose)
                 if (ax > wrist - 0.02) return C.glove;
-                if (ax < shoulderX + (elbow - shoulderX) * 0.5) return ax > shoulderX + (elbow - shoulderX) * 0.43 ? C.jerseyDark : C.jersey;
+                if (ax < shoulderX + (elbow - shoulderX) * 0.4) return ax > shoulderX + (elbow - shoulderX) * 0.33 ? C.jerseyDark : C.jersey;
                 return C.skin;
             }
             if (y > hipY + 0.06) return C.jersey;                                                   // torso
@@ -218,6 +219,18 @@ export function createRider() {
             const g = m.geometry.clone(), p = g.attributes.position, col = new Float32Array(p.count * 3);
             for (let i = 0; i < p.count; i++) { const c = kitColor(p.getX(i), p.getY(i), p.getZ(i)); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
             g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+            // slimmer upper arms and deltoids: the mannequin's are bulky and read as shoulder pads from behind
+            const sm = (a0, a1, v) => { const t = clamp((v - a0) / (a1 - a0), 0, 1); return t * t * (3 - 2 * t); };
+            for (const side of ['L', 'R']) {
+                const A = J('upper_arm.' + side), B = J('forearm.' + side), sx = Math.sign(A.x);
+                for (let i = 0; i < p.count; i++) {
+                    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), ax = x * sx;
+                    if (ax < shoulderX - 0.07 || ax > elbow + 0.03 || y < hipY + 0.2) continue;
+                    const f = 1 - ARM_SLIM * sm(shoulderX - 0.07, shoulderX + 0.05, ax) * (1 - sm(elbow - 0.07, elbow + 0.02, ax));
+                    const t = clamp((x - A.x) / (B.x - A.x), -0.5, 1.2), cy = A.y + (B.y - A.y) * t, cz = A.z + (B.z - A.z) * t;
+                    p.setXYZ(i, x, cy + (y - cy) * f, cz + (z - cz) * f);
+                }
+            }
             for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color', 'skinIndex', 'skinWeight'].includes(k)) g.deleteAttribute(k);
             if (/joint/i.test(m.material.name) && g.index) {   // drop the shoulder balls: they bulge once the arms reach forward
                 const sh = [J('upper_arm.L'), J('upper_arm.R')], ix = g.index.array, keep = [];
@@ -316,7 +329,7 @@ export function createRider() {
         for (const A of rig.arms) {
             const sh = rigPos(A.upper), wrist = HOOD.clone().setX(HOOD.x * A.sx).add(V3(-0.012 * A.sx, 0.03, -0.055));
             const l1 = rig.bind['upper_arm.' + A.s].p.distanceTo(rig.bind['forearm.' + A.s].p), l2 = rig.bind['forearm.' + A.s].p.distanceTo(rig.bind['hand.' + A.s].p);
-            const { mid, end, perp } = ik(sh, wrist, l1, l2, V3(0.55 * A.sx, -0.75, -0.35));
+            const { mid, end, perp } = ik(sh, wrist, l1, l2, V3(0.3 * A.sx, -0.85, -0.3));
             const aU = mid.clone().sub(sh).normalize(), aF = end.clone().sub(mid).normalize();
             setBone(A.upper, 'upper_arm.' + A.s, delta(A.bUa, aU, aU.clone().cross(perp)));
             setBone(A.fore, 'forearm.' + A.s, delta(A.bFa, aF, aF.clone().cross(perp)));
