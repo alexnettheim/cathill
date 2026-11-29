@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clamp } from './route.js';
 import { rng, hash2, vnoise, V3, ROAD_HALF } from './util.js';
+import { routePalette } from './catalog.js';
 
 const TREES_URL = new URL('./assets/models/trees.glb', import.meta.url);
 const PLANTS_URL = new URL('./assets/models/ground-plants.glb', import.meta.url);
@@ -41,6 +42,9 @@ float cathillDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.0671
 
 export function buildForests(ctx) {
     const { scene, renderer, pack, near, far, groundAt, nearestRoad, route } = ctx;
+    // Optional per-route biome (palette.trees, see catalog.js); without it the Alpine mix below.
+    const biome = routePalette(ctx.meta, ctx.routeId)?.trees || null;
+    const DENS = biome ? clamp(biome.density ?? 1, 0.05, 2) : 1;
     let R3D_MAX, R_SHADOW, CAP_3D, CAP_SHADOW, TRI_3D, TRI_SHADOW, THIN_FROM, CULL_FROM, THIN_KEEP, PLANT_R;
     const uThin = { value: 6000 };
     function applyQuality(q) {
@@ -127,25 +131,38 @@ export function buildForests(ctx) {
     // ── placement ──
     const P = { x: [], y: [], z: [], s: [], sy: [], rot: [], type: [], col: [], near: [] };
     const place = (x, z, y, scale, type, isNear) => {
-        const v = 0.86 + r() * 0.26, t = TINT[type];
+        const v = 0.86 + r() * 0.26; let t = TINT[type];
+        if (biome) {
+            const bt = type >= BROAD_A ? biome.broadTint : biome.coniferTint;
+            if (Array.isArray(bt)) t = [t[0] * bt[0], t[1] * bt[1], t[2] * bt[2]];
+            // parks: oak, elm and maple read as varied greens, from yellowish to deep blue-green
+            if (biome.varied && type >= BROAD_A) { const u = r(); t = [t[0] * (0.82 + 0.4 * u), t[1] * (0.9 + 0.2 * r()), t[2] * (1.1 - 0.35 * u)]; }
+        }
         P.x.push(x); P.y.push(y - 0.3); P.z.push(z); P.s.push(scale); P.sy.push(scale * (0.9 + r() * 0.22)); P.rot.push(r() * Math.PI * 2);
         P.type.push(type); P.col.push(t[0] * v, t[1] * v * (0.97 + r() * 0.06), t[2] * v); P.near.push(isNear);
     };
     const species = (x, z, y, broadOk = true) => {
+        if (biome) {   // per-route mix: broadleaf share below broadBelow, conifers above (larch only if allowed)
+            const below = y < (biome.broadBelow ?? 1e9);
+            if (below && r() < (biome.broadleaf ?? 0.5)) return r() < 0.5 ? BROAD_A : BROAD_B;
+            if (biome.larch !== false && r() < clamp((y - 1300) / 650, 0.1, 0.5)) return LARCH;
+            return r() < 0.55 ? SPRUCE_A : SPRUCE_B;
+        }
         if (broadOk && y < 1200 && vnoise(x / 170 + 3.1, z / 170) < 0.5 - clamp((y - 950) / 500, 0, 0.3) && r() < 0.6) return r() < 0.5 ? BROAD_A : BROAD_B;
         const larchP = clamp((y - 1300) / 650, 0.1, 0.5);
         const u = r(); return u < larchP ? LARCH : u < larchP + (1 - larchP) * 0.55 ? SPRUCE_A : SPRUCE_B;
     };
     const sizeFor = (type, y, tl) => {
         const fit = clamp((tl - y) / 260, 0.45, 1);    // smaller towards the treeline
-        const base = type === LARCH ? 1.35 + r() * 0.5 : type >= BROAD_A ? 1.0 + r() * 0.4 : 1.45 + r() * 0.6;
+        let base = type === LARCH ? 1.35 + r() * 0.5 : type >= BROAD_A ? 1.0 + r() * 0.4 : 1.45 + r() * 0.6;
+        if (biome?.scrub && type >= BROAD_A && r() < biome.scrub) base = 0.4 + r() * 0.3;   // chaparral: low rounded scrub
         return base * fit;
     };
     const tryTree = (x, z, c, isNear) => {
         const y = groundAt(x, z), tl = treeLine(x, z);
         if (y > tl || slopeAt(x, z) > 1.1) return;
         if (blocked(x, z) || nearestRoad(x, z, 9).i >= 0) return;
-        if (c === 4) { place(x, z, y, 1.0 + r() * 0.4, r() < 0.5 ? BROAD_A : BROAD_B, isNear); return; }
+        if (c === 4 && !biome) { place(x, z, y, 1.0 + r() * 0.4, r() < 0.5 ? BROAD_A : BROAD_B, isNear); return; }
         const type = species(x, z, y);
         const sc = c === 7 ? 0.45 + r() * 0.35 : c === 0 || c === 5 ? sizeFor(type, y, tl) * 0.85 : sizeFor(type, y, tl);
         place(x, z, y, sc, type, isNear);
@@ -154,7 +171,7 @@ export function buildForests(ctx) {
     for (let z = near.z0; z < near.z1; z += SP) for (let x = near.x0; x < near.x1; x += SP) {
         const jx = x + (r() - 0.5) * SP, jz = z + (r() - 0.5) * SP;
         const c = lcAt(near, pack.data.nearLC, jx, jz);
-        const p = c === 1 ? 0.8 : c === 7 ? 0.18 : c === 0 ? 0.014 : c === 5 ? 0.01 : c === 4 ? 0.025 : 0;
+        const p = (c === 1 ? 0.8 : c === 7 ? 0.18 : c === 0 ? 0.014 : c === 5 ? 0.01 : c === 4 ? 0.025 : 0) * DENS;
         if (r() > p) continue;
         tryTree(jx, jz, c, true);
     }
@@ -164,7 +181,7 @@ export function buildForests(ctx) {
         const rd = roadDistAt(x, z); if (rd > 150) continue;
         const jx = x + (r() - 0.5) * SP2, jz = z + (r() - 0.5) * SP2;
         const c = lcAt(near, pack.data.nearLC, jx, jz);
-        const p = c === 1 ? (rd < 45 ? 0.7 : 0.4) : c === 7 ? 0.1 : 0;
+        const p = (c === 1 ? (rd < 45 ? 0.7 : 0.4) : c === 7 ? 0.1 : 0) * DENS;
         if (r() > p) continue;
         tryTree(jx, jz, c, true);
     }
@@ -173,7 +190,7 @@ export function buildForests(ctx) {
         const jx = x + (r() - 0.5) * FSP, jz = z + (r() - 0.5) * FSP;
         if (near.contains(jx, jz)) continue;
         const c = lcAt(far, pack.data.farLC, jx, jz);
-        if (c !== 1 || r() > 0.85) continue;
+        if (c !== 1 || r() > 0.85 * DENS) continue;
         const y = far.at(jx, jz), tl = treeLine(jx, jz); if (y > tl || blocked(jx, jz)) continue;
         const type = species(jx, jz, y); place(jx, jz, y, sizeFor(type, y, tl) * 1.15, type, false);
     }

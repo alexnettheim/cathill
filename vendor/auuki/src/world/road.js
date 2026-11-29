@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { clamp } from './route.js';
 import { ROAD_HALF, srgb, canvasTexture } from './util.js';
+import { routePalette } from './catalog.js';
 
 const SETS = {
     asphalt: { albedo: new URL('./assets/textures/asphalt/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/asphalt/normal.jpg', import.meta.url) },
@@ -77,7 +78,11 @@ float untileMix = 0.0; vec2 untileUv = vec2(0.0);
 #endif`);
 }
 
-export function buildRoad({ scene, renderer, route, meta, groundAt, qualityLevel, onQuality }) {
+export function buildRoad({ scene, renderer, route, meta, routeId, groundAt, qualityLevel, onQuality }) {
+    // flat urban drives (palette.urbanRoad): road almost flush with the lawns, a narrow concrete kerb
+    // instead of a gravel shoulder, a shallow skirt, and no Alpine delineator posts or km stones
+    const urban = !!routePalette(meta, routeId)?.urbanRoad;
+    const LIFT = urban ? 0.04 : 0.06, SH_W = urban ? 0.3 : 0.9, SH_DROP = urban ? 0.03 : 0.12, SK_W = urban ? 0.7 : 1.6, SK_DROP = urban ? 0.6 : 4;
     const { X, Z, Y, TX, TZ, K, STEP, N, L } = route;
 
     // ── road ribbon, gravel shoulders and skirts ──
@@ -104,7 +109,7 @@ diffuseColor.rgb *= 1.0 - 0.10 * track;
 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * diffuseColor.g), paint * 0.92);`);
         untile(sh);   // after the paint code is placed behind the map chunk it replaces
     };
-    const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(urban ? 0xf2f0ea : 0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const skirtMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xa49a88), side: THREE.DoubleSide });
     surfaceQuality([roadMat, shoulderMat], qualityLevel);
     onQuality?.push(l => surfaceQuality([roadMat, shoulderMat], l));
@@ -125,7 +130,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
             // strips are offset along a smoothed normal (the 2 m route samples have kinks up to 30°,
             // whose inner corners would fold the ribbon into a sawtooth notch), and on the inside of
             // tight bends every offset is clamped to 85 % of the smoothed radius
-            const rx = -SZ[i], rz = SX[i], y = Y[i] + 0.06;
+            const rx = -SZ[i], rz = SX[i], y = Y[i] + LIFT;
             let kMax = 0; for (let j = Math.max(0, i - 3); j <= Math.min(N - 1, i + 3); j++) kMax = Math.max(kMax, Math.abs(KS[j]));
             const lims = [-1, 1].map(sd => {
                 const inside = Math.sign(KS[i]) === sd && kMax > 1e-4;
@@ -136,10 +141,10 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
             uv.push(ASPHALT_U0, i * STEP / 5.5, ASPHALT_U1, i * STEP / 5.5); rd.push(-ROAD_HALF, i * STEP, ROAD_HALF, i * STEP);
             for (const sd of [-1, 1]) {   // gravel shoulder, then a skirt down to the ground
                 const lim = lims[(sd + 1) / 2], h = sd < 0 ? hl : hr;
-                const o1 = Math.max(lim(ROAD_HALF + 0.9), h + 0.05) - h, o2 = Math.max(lim(ROAD_HALF + 1.6), h + 0.1) - h;
+                const o1 = Math.max(lim(ROAD_HALF + SH_W), h + 0.05) - h, o2 = Math.max(lim(ROAD_HALF + SK_W), h + 0.1) - h;
                 const ex = X[i] + rx * h * sd, ez = Z[i] + rz * h * sd;
-                sPos.push(ex, y - 0.01, ez, ex + rx * sd * o1, y - 0.12, ez + rz * sd * o1);
-                skirt.push(ex + rx * sd * o1, y - 0.12, ez + rz * sd * o1, ex + rx * sd * o2, y - 4, ez + rz * sd * o2);
+                sPos.push(ex, y - 0.01, ez, ex + rx * sd * o1, y - SH_DROP, ez + rz * sd * o1);
+                skirt.push(ex + rx * sd * o1, y - SH_DROP, ez + rz * sd * o1, ex + rx * sd * o2, y - SK_DROP, ez + rz * sd * o2);
                 const v = i * STEP / 3;
                 sUv.push(0, v, 0.3, v); kUv.push(0, v, 1.3, v);
             }
@@ -196,7 +201,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
         railPosts.forEach((p, k) => { m4.makeTranslation(p[0], p[1], p[2]); pm.setMatrixAt(k, m4); });
         scene.add(pm);
     }
-    for (let s = 25; s < L; s += 50) {   // white delineator posts with a red band, alternating sides
+    for (let s = 25; s < (urban ? 0 : L); s += 50) {   // white delineator posts with a red band, alternating sides
         const i = Math.round(s / STEP), sd = (Math.round(s / 50) % 2) ? 1 : -1;
         bornes.push([X[i] - TZ[i] * (ROAD_HALF + 1.3) * sd, Y[i], Z[i] + TX[i] * (ROAD_HALF + 1.3) * sd]);
     }
@@ -207,7 +212,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
     scene.add(bm, cap);
 
     // kilometre stones: distance to the summit and the average grade of the next km
-    for (let s = 1000; s < L - 300; s += 1000) {
+    for (let s = 1000; s < (urban ? 0 : L - 300); s += 1000) {
         const i = Math.round(s / STEP), sd = 1;
         const toTop = (L - s) / 1000, g = (route.elevationAt(Math.min(L, s + 1000)) - route.elevationAt(s)) / Math.min(1000, L - s) * 100;
         const tex = canvasTexture(128, 192, (c, w, h) => {

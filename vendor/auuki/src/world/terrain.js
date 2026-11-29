@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { clamp, lerp } from './route.js';
 import { hash2, SUN_DIR } from './util.js';
-import { ROUTE_LIST } from './catalog.js';
+import { routePalette } from './catalog.js';
 import { WORLD_TIME } from './sky.js';
 
 // ───────────────────────── textures ─────────────────────────
@@ -177,7 +177,7 @@ export function terrainMaterial(grid, lcTex, detail, ground, level = 'high', gra
         Object.assign(sh.uniforms, {
             uLc0: { value: lcTex[0] }, uLc1: { value: lcTex[1] }, uDetail: { value: detail },
             uAlb: { value: ground.albedo }, uNor: { value: ground.normal },
-            uRockGain: { value: grade.rock || new THREE.Vector3(1, 1, 1) }, uScreeGain: { value: grade.scree || new THREE.Vector3(1, 1, 1) }, uSnowLine: { value: grade.snowline ?? 3050 }, uTime: WORLD_TIME,
+            uRockGain: { value: grade.rock || new THREE.Vector3(1, 1, 1) }, uScreeGain: { value: grade.scree || new THREE.Vector3(1, 1, 1) }, uSnowLine: { value: grade.snowline ?? 3050 }, uGrassTint: { value: grade.grass || new THREE.Vector3(1, 1, 1) }, uTime: WORLD_TIME,
             uGrid: { value: new THREE.Vector4(grid.x0, grid.z0, 1 / ((grid.nx - 1) * grid.sp), 1 / ((grid.nz - 1) * grid.sp)) },
             uTexel: { value: new THREE.Vector2(0.5 / grid.nx, 0.5 / grid.nz) },
         });
@@ -192,7 +192,7 @@ varying vec3 vWPos; varying vec3 vWNormal; varying vec3 vLight; uniform float uT
 #endif
 ${WATER_GLSL}
 uniform sampler2D uLc0; uniform sampler2D uLc1; uniform sampler2D uDetail; uniform vec4 uGrid; uniform vec2 uTexel;
-uniform sampler2DArray uAlb; uniform sampler2DArray uNor; uniform vec3 uRockGain; uniform vec3 uScreeGain; uniform float uSnowLine;
+uniform sampler2DArray uAlb; uniform sampler2DArray uNor; uniform vec3 uRockGain; uniform vec3 uScreeGain; uniform float uSnowLine; uniform vec3 uGrassTint;
 vec3 srgbToLin(vec3 c) { return pow(c, vec3(2.2)); }
 float lum(vec3 c) { return dot(c, vec3(0.3, 0.55, 0.15)); }`)
             .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
@@ -242,7 +242,7 @@ float b1 = max(w1 + a1.a * hb - ma, 0.0), b2 = max(w2 + a2.a * hb - ma, 0.0);
 float bs = max(b1 + b2, 1e-4); b1 /= bs; b2 /= bs;
 // per-layer tints: lusher valley grass, drier alpine meadow, shaded forest floor fading to canopy
 float farm = lb.g / max(la.r + lb.g + lb.a, 1e-3);
-vec3 tGrass = mix(mix(vec3(0.74, 1.04, 0.92), vec3(0.95, 1.02, 0.70), farm), vec3(1.05, 0.98, 0.72), alpineZ) * (0.86 + 0.28 * nz.r);
+vec3 tGrass = mix(mix(vec3(0.74, 1.04, 0.92), vec3(0.95, 1.02, 0.70), farm), vec3(1.05, 0.98, 0.72), alpineZ) * (0.86 + 0.28 * nz.r) * uGrassTint;
 vec3 tScree = vec3(0.98, 0.96, 0.92) * (0.9 + 0.2 * nz.g) * uScreeGain;
 #define TINT(I) (I < 0.5 ? tGrass : I < 1.5 ? vec3(0.30, 0.42, 0.24) : I < 2.5 ? tScree : I < 3.5 ? vec3(1.06, 1.08, 1.12) : vec3(0.86, 0.87, 0.88))
 vec3 col = c1 * TINT(i1) * b1 + c2 * TINT(i2) * b2;
@@ -385,7 +385,9 @@ export function gridNormals(G) {
 // ctx.ground is the texture set from loadGroundTextures().
 export function buildTerrain({ scene, pack, meta, routeId, route, near, far, ground, qualityLevel = 'high', onQuality }) {
     const detail = sharedDetailTexture();
-    const grade = paletteGrade(meta?.palette || ROUTE_LIST.find(r => r.id === routeId)?.palette);
+    const palette = routePalette(meta, routeId);
+    const grade = paletteGrade(palette);
+    if (palette?.urbanRoad) flushRoad(near, route);
     const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground, qualityLevel, grade);
     const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground, qualityLevel, grade);
     onQuality?.push(level => { setTerrainQuality(farMat, level); setTerrainQuality(nearMat, level); });
@@ -449,8 +451,31 @@ export function paletteGrade(palette) {
         const t = palette?.[k]; if (!Array.isArray(t) || t.length < 3) continue;
         out[k] = new THREE.Vector3(...[0, 1, 2].map(c => clamp(toLin(t[c]) / toLin(PHOTO_MEAN[k][c]), 0.2, 10)));
     }
+    if (Array.isArray(palette?.grassTint)) out.grass = new THREE.Vector3(...palette.grassTint);
     if (Number.isFinite(palette?.snowline)) out.snowline = palette.snowline;   // m, late-summer snow line (default 3050)
     return out;
+}
+
+// Flat urban drives: the pack carves the corridor 0.3 m under the road with a bench, which reads as a
+// raised causeway in a park. Lift the ground to 8 cm under the road within 5 m of the centreline
+// (blending back to the pack's terrain by 12 m), so lawns meet the kerb. Runs before anything
+// samples the grid, so trees, buildings and the shading all see the same ground.
+export function flushRoad(G, route) {
+    const R = 12, rc = Math.ceil(R / G.sp), best = new Float32Array(G.nx * G.nz).fill(1e9), by = new Float32Array(G.nx * G.nz);
+    for (let k = 0; k < route.N; k++) {
+        const fx = (route.X[k] - G.x0) / G.sp, fz = (route.Z[k] - G.z0) / G.sp, ci = Math.round(fx), cj = Math.round(fz);
+        for (let j = Math.max(0, cj - rc); j <= Math.min(G.nz - 1, cj + rc); j++)
+            for (let i = Math.max(0, ci - rc); i <= Math.min(G.nx - 1, ci + rc); i++) {
+                const q = j * G.nx + i, d = Math.hypot(i - fx, j - fz) * G.sp;
+                if (d < best[q]) { best[q] = d; by[q] = route.Y[k]; }
+            }
+    }
+    for (let q = 0; q < best.length; q++) {
+        if (best[q] >= R) continue;
+        const t = clamp((best[q] - 5) / (R - 5), 0, 1), w = 1 - t * t * (3 - 2 * t);
+        const flush = by[q] - 0.08;
+        G.h[q] = Math.min(flush, G.h[q] + (flush - G.h[q]) * w);   // never above the road
+    }
 }
 
 // Distance (m) from each grid vertex to the road centreline, capped at r.
