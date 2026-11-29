@@ -1,5 +1,5 @@
 // Dev helper: screenshots of the 3D world on the built Ride page (serve dist first, default :4173).
-// usage: [BASE_URL=http://127.0.0.1:4173] [ROUTE=alpe-dhuez] [QUALITY=high|medium|low] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
+// usage: [BASE_URL=http://127.0.0.1:4173] [ROUTE=alpe-dhuez] [QUALITY=high|medium|low] [VIEW=bearing° [PANO=metres]] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
 // Feeds trainer power so Auuki's watch starts, jumps Auuki's distance, hides the page UI unless UI=1.
 const { chromium } = require('playwright');
 (async () => {
@@ -26,10 +26,11 @@ const { chromium } = require('playwright');
       if (k % 10 === 9) console.log('dbg', k, d, await p.evaluate(() => window.__cathillWorld.bridge.raw()?.watchStatus));
       if (Math.abs(d - dist) < 60) { await p.evaluate(() => { window.__pw = 0; }); break; }
     }
+    if (process.env.VIEW) await p.evaluate(([v, h]) => window.__cathillWorld.setViewBearing(+v, +h), [process.env.VIEW, process.env.PANO || 0]);   // compass bearing; PANO=m lifts the camera
     if (!process.env.UI) await p.addStyleTag({ content: 'body > *:not(#world-root) { visibility: hidden !important; } #world-root { visibility: visible !important; }' });
     await p.waitForTimeout(+(process.env.WAIT || 6000));
     await p.screenshot({ path: require('path').resolve(dir, `${name}.png`) });
-    console.log(name, JSON.stringify(await p.evaluate(() => ({ ...window.__cathillWorld.info(), d: window.__cathillWorld.bridge.raw()?.distance }))));
+    console.log(name, JSON.stringify(await p.evaluate(() => ({ ...window.__cathillWorld.info(), d: window.__cathillWorld.bridge.raw()?.distance, horizonTris: window.__cathillWorld.horizon?.triangles }))));
     if (process.env.MEASURE) {
       const a = await p.evaluate(() => window.__cathillWorld.info());
       await p.evaluate(() => window.__cathillWorld.buildings.meshes.forEach(m => { m.parent.visible = false; }));
