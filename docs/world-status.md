@@ -58,3 +58,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 2026-11-29 03:20 UTC — world integrated, e2e passing, first commit (local only; push blocked).
 - 04:40 UTC — Overture features (3.5k buildings), CC0 assets, module split, startup-state fix; pushed.
 - 04:45 UTC — launched parallel graphics agents in worktrees: terrain/road, buildings, vegetation/rider.
+- 05:22 UTC — usage limit paused all agents 04:55–05:20; resumed terrain/road, buildings and vegetation/rider agents in their worktrees.
