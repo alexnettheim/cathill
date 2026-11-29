@@ -3,31 +3,64 @@
 
 import * as THREE from 'three';
 import { clamp } from './route.js';
-import { ROAD_HALF, rng, srgb, canvasTexture } from './util.js';
+import { ROAD_HALF, srgb, canvasTexture } from './util.js';
+
+const SETS = {
+    asphalt: { albedo: new URL('./assets/textures/asphalt/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/asphalt/normal.jpg', import.meta.url) },
+    gravel_edge: { albedo: new URL('./assets/textures/gravel_edge/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/gravel_edge/normal.jpg', import.meta.url) },
+};
+function loadSet(name, aniso) {
+    const L = new THREE.TextureLoader(), out = {};
+    for (const k of ['albedo', 'normal']) {
+        const t = L.load(SETS[name][k].href);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso;
+        if (k === 'albedo') t.colorSpace = THREE.SRGBColorSpace;
+        out[k] = t;
+    }
+    return out;
+}
 
 export function buildRoad({ scene, renderer, route, meta, groundAt }) {
     const { X, Z, Y, TX, TZ, K, STEP, N, L } = route;
 
     // ── road ribbon, gravel shoulders and skirts ──
-    const roadTex = canvasTexture(128, 1024, (g, w, h) => {
-        g.fillStyle = '#4b4d50'; g.fillRect(0, 0, w, h);
-        const r = rng(3);
-        for (let i = 0; i < 9000; i++) { const v = 56 + r() * 40 | 0; g.fillStyle = `rgb(${v},${v},${v + 3})`; g.fillRect(r() * w, r() * h, 1.6, 1.6); }
-        g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(w * 0.18, 0, w * 0.12, h); g.fillRect(w * 0.70, 0, w * 0.12, h);  // tyre tracks
-        g.fillStyle = '#ecebe4'; g.fillRect(5, 0, 5, h); g.fillRect(w - 10, 0, 5, h);
-        g.fillRect(w / 2 - 2.5, 0, 5, h * 0.45);
-    }, { repeat: true });
-    roadTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    // CC0 asphalt (u across, v along, 4 m repeat) with the paint drawn in the shader; gravel on the
+    // shoulders and skirts. aRoad = (metres from the centre line, metres along the road).
+    const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const asphalt = loadSet('asphalt', aniso), gravel = loadSet('gravel_edge', aniso);
+    const roadMat = new THREE.MeshLambertMaterial({ map: asphalt.albedo, normalMap: asphalt.normal, normalScale: new THREE.Vector2(0.6, 0.6), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    roadMat.onBeforeCompile = sh => {
+        sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', '#include <common>\nattribute vec2 aRoad;\nvarying vec2 vRoad;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad = aRoad;');
+        sh.fragmentShader = sh.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying vec2 vRoad;')
+            .replace('#include <map_fragment>', `#include <map_fragment>
+float rx = abs(vRoad.x);
+float aaX = fwidth(vRoad.x) * 0.75 + 0.004, aaY = fwidth(vRoad.y) * 0.75 + 0.004;
+float edge = smoothstep(${(ROAD_HALF - 0.42).toFixed(2)} - aaX, ${(ROAD_HALF - 0.42).toFixed(2)} + aaX, rx) * (1.0 - smoothstep(${(ROAD_HALF - 0.27).toFixed(2)} - aaX, ${(ROAD_HALF - 0.27).toFixed(2)} + aaX, rx));
+float dashY = mod(vRoad.y, 13.0);
+float dash = (1.0 - smoothstep(0.06 - aaX, 0.06 + aaX, rx)) * smoothstep(0.0, aaY, dashY) * (1.0 - smoothstep(3.0 - aaY, 3.0 + aaY, dashY));
+float paint = max(edge, dash);
+// darker, smoother wheel tracks where cars run
+float track = exp(-pow((rx - 1.55) / 0.45, 2.0));
+diffuseColor.rgb *= 1.0 - 0.10 * track;
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * diffuseColor.g), paint * 0.92);`);
+    };
+    const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const skirtMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xa49a88), side: THREE.DoubleSide });
     {
-        const pos = [], uv = [], idx = [], sPos = [], sIdx = [], skirt = [], kIdx = [];
+        const pos = [], uv = [], rd = [], idx = [], sPos = [], sIdx = [], skirt = [], kIdx = [], sUv = [], kUv = [];
         for (let i = 0; i < N; i++) {
             const rx = -TZ[i], rz = TX[i], y = Y[i] + 0.06;
             pos.push(X[i] - rx * ROAD_HALF, y, Z[i] - rz * ROAD_HALF, X[i] + rx * ROAD_HALF, y, Z[i] + rz * ROAD_HALF);
-            uv.push(0, i * STEP / 16, 1, i * STEP / 16);
+            uv.push(-ROAD_HALF / 4, i * STEP / 4, ROAD_HALF / 4, i * STEP / 4); rd.push(-ROAD_HALF, i * STEP, ROAD_HALF, i * STEP);
             for (const sd of [-1, 1]) {   // gravel shoulder, then a skirt down to the ground
                 const ex = X[i] + rx * ROAD_HALF * sd, ez = Z[i] + rz * ROAD_HALF * sd;
                 sPos.push(ex, y - 0.01, ez, ex + rx * sd * 0.9, y - 0.12, ez + rz * sd * 0.9);
                 skirt.push(ex + rx * sd * 0.9, y - 0.12, ez + rz * sd * 0.9, ex + rx * sd * 1.6, y - 4, ez + rz * sd * 1.6);
+                const v = i * STEP / 3;
+                sUv.push(0, v, 0.3, v); kUv.push(0, v, 1.3, v);
             }
             if (i) {
                 const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -35,15 +68,16 @@ export function buildRoad({ scene, renderer, route, meta, groundAt }) {
                 for (const arr of [sIdx, kIdx]) arr.push(b, b + 4, b + 1, b + 1, b + 4, b + 5, b + 2, b + 3, b + 6, b + 3, b + 7, b + 6);
             }
         }
-        const mk = (p, ix, mat, uvs) => {
+        const mk = (p, ix, mat, uvs, road) => {
             const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
             if (uvs) g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+            if (road) g.setAttribute('aRoad', new THREE.Float32BufferAttribute(road, 2));
             g.setIndex(ix); g.computeVertexNormals();
             const m = new THREE.Mesh(g, mat); m.receiveShadow = true; scene.add(m); return m;
         };
-        mk(pos, idx, new THREE.MeshLambertMaterial({ map: roadTex, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }), uv);
-        mk(sPos, sIdx, new THREE.MeshLambertMaterial({ color: srgb(0x8c8679), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-        mk(skirt, kIdx, new THREE.MeshLambertMaterial({ color: srgb(0x77705f), side: THREE.DoubleSide }));
+        mk(pos, idx, roadMat, uv, rd);
+        mk(sPos, sIdx, shoulderMat, sUv);
+        mk(skirt, kIdx, skirtMat, kUv);
     }
 
     // ── roadside furniture: guard rails where the ground falls away, posts, km markers, hairpin signs ──

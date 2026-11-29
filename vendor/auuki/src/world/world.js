@@ -11,7 +11,7 @@ import { parsePack, createRoute, heightGrid, clamp, lerp } from './route.js';
 import { createBridge } from './bridge.js';
 import { SUN_DIR, V3 } from './util.js';
 import { createStage } from './sky.js';
-import { buildTerrain } from './terrain.js';
+import { buildTerrain, loadGroundTextures } from './terrain.js';
 import { buildRoad } from './road.js';
 import { buildForests } from './vegetation.js';
 import { buildBuildings } from './buildings.js';
@@ -25,6 +25,7 @@ const ROUTES = {
 
 export async function mountWorld({ root, hud, settings, onSettings, devSim = false, initialDb = () => null }) {
     const url = ROUTES[settings.route] || ROUTES['alpe-dhuez'];
+    const groundP = loadGroundTextures(null);   // decodes the ground photos while the pack downloads
     const res = await fetch(url);
     if (!res.ok) throw new Error(`route pack ${res.status}`);
     const pack = parsePack(await res.arrayBuffer());
@@ -49,7 +50,9 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     // them three's render-sort tie-breaks) are unchanged.
     const { renderer, scene, camera, sun, pixelRatio: pr0 } = createStage(root);
     let pixelRatio = pr0;
-    const ctx = { THREE, scene, renderer, camera, route, pack, meta, near, far, groundAt, nearestRoad };
+    const ground = await groundP;
+    ground.albedo.anisotropy = ground.normal.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const ctx = { THREE, scene, renderer, camera, route, pack, meta, near, far, groundAt, nearestRoad, ground };
 
     buildTerrain(ctx);
     buildRoad(ctx);
