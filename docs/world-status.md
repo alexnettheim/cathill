@@ -46,7 +46,7 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
       land cover, water, roads incl. bridges)
 - [x] CC0 assets (assets/LICENSES.md): PBR textures (grass, forest floor, rock, asphalt, snow), tree models/impostors, rider
 - [x] Split `world.js` into modules (terrain, vegetation, buildings, road, rider, sky, hud)
-- [ ] BeamNG-style buildings: proper roofs (gabled/hipped from footprint), facade textures with
+- [x] BeamNG-style buildings: proper roofs (gabled/hipped from footprint), facade textures with
       windows, alpine chalet materials, LOD/merging per chunk
 - [ ] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
 - [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
@@ -59,3 +59,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 04:40 UTC — Overture features (3.5k buildings), CC0 assets, module split, startup-state fix; pushed.
 - 04:45 UTC — launched parallel graphics agents in worktrees: terrain/road, buildings, vegetation/rider.
 - 05:22 UTC — usage limit paused all agents 04:55–05:20; resumed terrain/road, buildings and vegetation/rider agents in their worktrees.
+- 05:55 UTC — merged BeamNG-style buildings (roof types, shader windows/balconies, 121k tris total); tracked vendor/auuki/package-lock.json (fresh-clone build fix).
