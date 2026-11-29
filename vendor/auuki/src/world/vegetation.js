@@ -3,12 +3,12 @@
 // Trees are the CC0 Quaternius models in assets/models/trees.glb: Pine_4 / Pine_2 tinted dark
 // blue-green as spruce, Pine_5 tinted yellow-green as larch, CommonTree_5 / _3 as broadleaves on the
 // valley floor (< ~1,200 m). Three representations, all instanced:
-//   - near 3D: the nearest trees around the camera (≤ R3D_MAX, capped at CAP_3D) as InstancedMesh
+//   - near 3D: the nearest trees around the camera (radius, tree count and triangle budget from the quality level) as InstancedMesh
 //     per tree type and sub-mesh, refilled when the camera has moved REFILL_MOVE metres; only the
-//     innermost set (≤ R_SHADOW) casts shadows; both sets also stop at a triangle budget. Leaves and trunks sway a little in the wind.
+//     innermost set casts shadows (its own count/triangle budget, none on Low). Leaves and trunks sway a little in the wind.
 //   - impostors: every tree type rendered at startup from VIEWS azimuths into one atlas (orthographic
 //     camera, render target); every tree is a camera-facing quad picking the nearest view, grouped in
-//     IMP_CHUNK chunks that are frustum-culled, thinned beyond THIN_FROM and dropped beyond CULL_FROM.
+//     IMP_CHUNK chunks that are frustum-culled, thinned and dropped at per-level distances.
 //     Near 3D and impostor trees cross-fade with complementary screen-space dither, so there are no
 //     holes and no double trees at the boundary.
 //   - verge plants: grass tufts and flower clumps on grass land within ~55 m of the camera along the
@@ -26,10 +26,11 @@ const PLANTS_URL = new URL('./assets/models/ground-plants.glb', import.meta.url)
 
 const TYPES = ['Pine_5', 'Pine_4', 'Pine_2', 'CommonTree_5', 'CommonTree_3'];
 const LARCH = 0, SPRUCE_A = 1, SPRUCE_B = 2, BROAD_A = 3, BROAD_B = 4;
-const R3D_MAX = 115, R_SHADOW = 45, CAP_3D = 125, CAP_SHADOW = 40, TRI_3D = 190000, TRI_SHADOW = 60000, REFILL_MOVE = 12, FADE = 12;
-const IMP_CHUNK = 1024, THIN_FROM = 6000, CULL_FROM = 13500, THIN_KEEP = 0.34;
+// budgets and distances come from the quality level (quality.js); these are the allocation maxima
+const MAX_CAP_3D = 160, MAX_CAP_SHADOW = 60, REFILL_MOVE = 12, FADE = 12;
+const IMP_CHUNK = 1024;
 const VIEWS = 8, CELL = 256, PAD = 0.03;
-const PLANT_R = 55, PLANT_MOVE = 4, CAP_GRASS = 170, CAP_FLOWER = 34;
+const PLANT_MOVE = 4, CAP_GRASS = 170, CAP_FLOWER = 34;
 
 // species tints (multiplied with the leaf texture): spruce dark blue-green, larch light, broadleaf
 const TINT = [[0.9, 0.95, 0.62], [0.54, 0.69, 0.6], [0.57, 0.71, 0.6], [0.62, 0.72, 0.5], [0.58, 0.68, 0.48]];
@@ -40,6 +41,15 @@ float cathillDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.0671
 
 export function buildForests(ctx) {
     const { scene, renderer, pack, near, far, groundAt, nearestRoad, route } = ctx;
+    let R3D_MAX, R_SHADOW, CAP_3D, CAP_SHADOW, TRI_3D, TRI_SHADOW, THIN_FROM, CULL_FROM, THIN_KEEP, PLANT_R;
+    const uThin = { value: 6000 };
+    function applyQuality(q) {
+        ({ radius: R3D_MAX, shadowRadius: R_SHADOW, tris: TRI_3D, shadowTris: TRI_SHADOW } = q.trees);
+        CAP_3D = Math.min(MAX_CAP_3D, q.trees.cap); CAP_SHADOW = Math.min(MAX_CAP_SHADOW, q.trees.shadowCap);
+        ({ thinFrom: THIN_FROM, cullFrom: CULL_FROM, keep: THIN_KEEP } = q.impostors);
+        PLANT_R = q.plants.radius; uThin.value = THIN_FROM;
+    }
+    applyQuality(ctx.quality);
     const r = rng(11);
     const lcAt = (G, lc, x, z) => { const i = Math.round((x - G.x0) / G.sp), j = Math.round((z - G.z0) / G.sp); return (i < 0 || j < 0 || i >= G.nx || j >= G.nz) ? 0 : lc[j * G.nx + i]; };
     const treeLine = (x, z) => 1950 + vnoise(x / 400, z / 400) * 250;
@@ -294,7 +304,7 @@ export function buildForests(ctx) {
                     scene.add(im); return im;
                 });
             };
-            sets[t] = { inner: mk(CAP_SHADOW, true), outer: mk(CAP_3D, false) };
+            sets[t] = { inner: mk(MAX_CAP_SHADOW, true), outer: mk(MAX_CAP_3D, false) };
         });
         // impostor atlas: VIEWS azimuths × tree types, rendered unlit (albedo × vertex colour)
         const atlas = new THREE.WebGLRenderTarget(VIEWS * CELL, TYPES.length * CELL, {
@@ -332,13 +342,13 @@ export function buildForests(ctx) {
         // impostor material: Lambert with a billboarding vertex stage and fake rounded normals
         const impMat = new THREE.MeshLambertMaterial({ map: atlas.texture, alphaTest: 0.38, side: THREE.DoubleSide });
         impMat.onBeforeCompile = sh => {
-            sh.uniforms.uR3d = uR3d; sh.uniforms.uTypeSize = { value: sizes }; sh.uniforms.uAtlasSize = { value: new THREE.Vector2(VIEWS * CELL, TYPES.length * CELL) };
-            sh.vertexShader = `uniform float uR3d;\nuniform vec4 uTypeSize[${TYPES.length}];\nattribute vec2 aInfo;\nvarying float vFade;\n` + sh.vertexShader
+            sh.uniforms.uR3d = uR3d; sh.uniforms.uThin = uThin; sh.uniforms.uTypeSize = { value: sizes }; sh.uniforms.uAtlasSize = { value: new THREE.Vector2(VIEWS * CELL, TYPES.length * CELL) };
+            sh.vertexShader = `uniform float uR3d;\nuniform float uThin;\nuniform vec4 uTypeSize[${TYPES.length}];\nattribute vec2 aInfo;\nvarying float vFade;\n` + sh.vertexShader
                 .replace('#include <uv_vertex>', `#include <uv_vertex>
                     vec3 iPos = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
                     float iSx = length(instanceMatrix[0].xyz), iSy = length(instanceMatrix[1].xyz);
                     float camD = distance(iPos.xz, cameraPosition.xz);
-                    float grow = 1.0 + 0.5 * smoothstep(${(THIN_FROM - 600).toFixed(1)}, ${(THIN_FROM + 1500).toFixed(1)}, camD);
+                    float grow = 1.0 + 0.5 * smoothstep(uThin - 600.0, uThin + 1500.0, camD);
                     vec2 tc = cameraPosition.xz - iPos.xz; tc /= max(length(tc), 1e-3);
                     vec3 bbRight = vec3(tc.y, 0.0, -tc.x);
                     int ty = int(aInfo.y + 0.5);
@@ -382,7 +392,7 @@ export function buildForests(ctx) {
             g.setAttribute('aInfo', new THREE.InstancedBufferAttribute(info, 2));
             im.position.set(cx, 0, cz); im.updateMatrixWorld(); im.computeBoundingSphere();
             im.castShadow = false; im.receiveShadow = false;
-            im.userData = { cx, cz, full: list.length, thin: Math.max(1, Math.round(list.length * THIN_KEEP)) };
+            im.userData = { cx, cz, full: list.length };
             scene.add(im); impostors.push(im);
         }
     }
@@ -500,7 +510,7 @@ export function buildForests(ctx) {
         if ((cx - lastCx) ** 2 + (cz - lastCz) ** 2 > REFILL_MOVE * REFILL_MOVE) { lastCx = cx; lastCz = cz; refill(cx, cz); }
         for (const im of impostors) {
             const u = im.userData, d = Math.max(0, Math.hypot(u.cx - cx, u.cz - cz) - IMP_CHUNK * 0.7);
-            const n = d > CULL_FROM ? 0 : d > THIN_FROM ? u.thin : u.full;
+            const n = d > CULL_FROM ? 0 : d > THIN_FROM ? Math.max(1, Math.round(u.full * THIN_KEEP)) : u.full;
             im.count = n; im.visible = n > 0;
         }
         if (plantsReady && (cx - lastPx) ** 2 + (cz - lastPz) ** 2 > PLANT_MOVE * PLANT_MOVE) {
@@ -511,5 +521,6 @@ export function buildForests(ctx) {
     }
 
     globalThis.__cathillForest = stats;   // diagnostics
+    (ctx.onQuality ||= []).push((level, q) => { applyQuality(q); lastCx = lastCz = lastPx = lastPz = 1e9; });
     return { total, chunks: chunks.size, stats, update };
 }

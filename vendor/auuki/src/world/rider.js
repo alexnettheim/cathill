@@ -8,7 +8,7 @@
 // two-bone IK for arms (to the hoods) and legs (to the pedals, from the crank angle), with a little
 // ankling and a hip rock that grows with effort. No animation clips are used.
 //
-// Interface used by world.js: { group, wheels, body, poseLegs(crank), update(dt, state) }.
+// Interface used by world.js: { group, wheels, body, poseLegs(crank), update(dt, state), setShadow(on) }.
 // Triangles: mannequin 13.7k + bike ~4.5k + helmet ~0.5k; 6 draw calls (+6 in the shadow pass).
 
 import * as THREE from 'three';
@@ -177,7 +177,7 @@ export function createRider() {
     let rig = null;
     const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpV = new THREE.Vector3(), rigInv = new THREE.Matrix4();
     new GLTFLoader().load(RIDER_URL.href, gltf => {
-        try { rig = setupRig(gltf, kitMat); bike.add(rig.root); poseAll(lastCrank, 0); }
+        try { rig = setupRig(gltf, kitMat); bike.add(rig.root); setShadow(castShadows); poseAll(lastCrank, 0); }
         catch (e) { console.warn('CATHILL World: rider model failed', e); rig = null; }
     }, undefined, e => console.warn('CATHILL World: rider model unavailable', e));
 
@@ -360,5 +360,8 @@ export function createRider() {
         const e = clamp(((st.power || 0) - 150) / 350, 0, 1) * (st.running === false ? 0 : 1);
         effort += (e - effort) * (1 - Math.exp(-dt * 2));
     };
-    return { group: rider, bike, wheels, body, poseLegs, update };
+    // quality hook: the rider and bike stop casting shadows on Low
+    let castShadows = true;
+    function setShadow(on) { castShadows = on; rider.traverse(o => { if (o.isMesh) o.castShadow = on; }); }
+    return { group: rider, bike, wheels, body, poseLegs, update, setShadow };
 }

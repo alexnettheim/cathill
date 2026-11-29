@@ -242,7 +242,7 @@ export function buildBuildings({ scene, renderer, route, meta, groundAt, nearest
         stats.built++;
     }
 
-    const meshes = [];
+    const meshes = [], lods = [];
     for (const w of chunks.values()) {
         const geo = w.geometry();
         const mesh = new THREE.Mesh(geo, material);
@@ -253,12 +253,17 @@ export function buildBuildings({ scene, renderer, route, meta, groundAt, nearest
         lod.position.set(w.ox, cy, w.oz);
         mesh.position.set(0, -cy, 0); mesh.updateMatrix();
         lod.addLevel(mesh, 0);
-        lod.addLevel(new THREE.Object3D(), DRAW_DIST);
+        lod.addLevel(new THREE.Object3D(), DRAW_DIST); lods.push(lod);
         lod.updateMatrix(); lod.matrixAutoUpdate = false;
         scene.add(lod); meshes.push(mesh);
     }
     stats.chunks = meshes.length;
     stats.triangles = meshes.reduce((s, m) => s + m.geometry.index.count / 3, 0);
     console.info('[world] buildings', JSON.stringify(stats));
-    return { meshes, material, stats };
+    // quality hook: draw distance, and the distance beyond which the shader skips window detail
+    function setQuality(q) {
+        for (const l of lods) l.levels[1].distance = q.buildings.drawDist;
+        material.userData.uniforms.uBWinDist.value = q.buildings.windowDist;
+    }
+    return { meshes, material, stats, setQuality };
 }

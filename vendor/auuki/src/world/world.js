@@ -18,6 +18,7 @@ import { buildBuildings } from './buildings.js';
 import { buildRibbons } from './overlays.js';
 import { createRider } from './rider.js';
 import { createHud } from './hud.js';
+import { QUALITY, QUALITY_LEVELS, normLevel, autoQuality } from './quality.js';
 
 const ROUTES = {
     'alpe-dhuez': new URL('./routes/alpe-dhuez.pack', import.meta.url),
@@ -52,7 +53,11 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     let pixelRatio = pr0;
     const ground = await groundP;
     ground.albedo.anisotropy = ground.normal.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    const ctx = { THREE, scene, renderer, camera, route, pack, meta, near, far, groundAt, nearestRoad, ground };
+    // quality: settings.qualityMode is 'auto' or a pinned level; settings.quality is the level in use,
+    // remembered so the next ride starts where the last one settled
+    let qualityMode = ['auto', ...QUALITY_LEVELS].includes(settings.qualityMode) ? settings.qualityMode : 'auto';
+    let level = qualityMode === 'auto' ? normLevel(settings.quality) : qualityMode;
+    const ctx = { THREE, scene, renderer, camera, sun, route, pack, meta, near, far, groundAt, nearestRoad, ground, quality: QUALITY[level], qualityLevel: level, onQuality: [] };
 
     buildTerrain(ctx);
     buildRoad(ctx);
@@ -65,6 +70,36 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     scene.add(rider);
 
     const ui = createHud({ hud, route, meta, settings, onSettings });
+
+    // ── quality levels ──
+    const auto = autoQuality();
+    function setQuality(next, { remember = true } = {}) {
+        level = normLevel(next); const q = QUALITY[level];
+        ctx.quality = q; ctx.qualityLevel = level;
+        riderApi.setShadow(q.riderShadow);
+        buildings.setQuality?.(q);
+        if (sun.shadow.mapSize.x !== q.shadowMap) {
+            sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
+            if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+        }
+        const prMax = Math.min(devicePixelRatio || 1, q.pixelRatio.max);
+        const pr = clamp(pixelRatio, Math.min(q.pixelRatio.min, prMax, (devicePixelRatio || 1) * 0.75), prMax);
+        if (pr !== pixelRatio) { pixelRatio = pr; stats.pixelRatio = pr; renderer.setPixelRatio(pr); resize(); }
+        for (const fn of ctx.onQuality) { try { fn(level, q); } catch (e) { console.warn('[world] quality hook', e); } }
+        ui.setQualityLabel(qualityMode === 'auto' ? `Auto (${q.label})` : q.label);
+        if (remember) { settings.quality = level; onSettings({ quality: level }); }
+        auto.reset();
+    }
+    ui.onQualityClick(() => {
+        const modes = ['auto', ...QUALITY_LEVELS];
+        qualityMode = modes[(modes.indexOf(qualityMode) + 1) % modes.length];
+        settings.qualityMode = qualityMode; onSettings({ qualityMode });
+        setQuality(qualityMode === 'auto' ? level : qualityMode);
+    });
+    // stats overlay: ?world-stats or the Stats button
+    let statsOn = new URLSearchParams(location.search).has('world-stats') || !!settings.stats;
+    ui.setStatsVisible(statsOn);
+    ui.onStatsClick(() => { statsOn = !statsOn; ui.setStatsVisible(statsOn); onSettings({ stats: statsOn }); });
 
     // ── data source ──
     const bridge = createBridge({ route, gps: !!settings.gps, initialDb: initialDb() });
@@ -105,12 +140,15 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     const ro = new ResizeObserver(resize); ro.observe(root); resize();
 
     let active = false, raf = 0, last = 0, frames = 0, fpsT = 0, lean = 0, crank = 0, smoothSpeed = 0, onRide = true;
-    const stats = { fps: 0, pixelRatio };
+    const stats = { fps: 0, pixelRatio, frameMs: 0, cpuMs: 0 };
+    let statsT = 0;
+    setQuality(level, { remember: false });   // apply the starting level to every module
     addEventListener('db:page', e => { onRide = (e.detail?.data?.page ?? 'home') === 'home'; });
     function frame(now) {
         raf = requestAnimationFrame(frame);
-        if (!onRide || document.hidden) { last = now; return; }
-        const dt = last ? Math.min(0.1, (now - last) / 1000) : 0.016; last = now;
+        if (!onRide || document.hidden) { last = now; frames = 0; fpsT = 0; return; }   // paused time is not slow frames
+        const rawMs = last ? now - last : 16.7, dt = Math.min(0.1, rawMs / 1000); last = now;
+        const t0 = performance.now();
         const st = bridge.frame();
         const s = st.s, i = clamp(Math.round(s / STEP), 0, N - 1);
         const fwd = V3(TX[i] * st.dir, 0, TZ[i] * st.dir), lane = 1.4;
@@ -129,6 +167,13 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
         updateCamera(dt, p, fwd);
         forest.update(camera, dt);
         renderer.render(scene, camera);
+        stats.frameMs += (rawMs - stats.frameMs) * 0.1; stats.cpuMs += (performance.now() - t0 - stats.cpuMs) * 0.1;
+        if (statsOn && now - statsT > 500) {
+            statsT = now; const r = renderer.info.render;
+            ui.setStats(`${(1000 / Math.max(1, stats.frameMs)).toFixed(0)} fps  ${stats.frameMs.toFixed(1)} ms (cpu ${stats.cpuMs.toFixed(1)})\n`
+                + `pixel ratio ${pixelRatio.toFixed(2)}\nquality ${QUALITY[level].label}${qualityMode === 'auto' ? ' (auto)' : ''}\n`
+                + `${r.calls} calls  ${(r.triangles / 1000).toFixed(0)}k tris`);
+        }
 
         if (frames % 6 === 0) ui.update(st, s);
         if (frames % 10 === 0) ui.drawProfile(s);
@@ -136,9 +181,14 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
         frames++;
         if (!fpsT) fpsT = now;
         if (now - fpsT > 2500) {   // adaptive resolution: hold ~60 fps on integrated graphics
-            stats.fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now;
-            const target = stats.fps < 45 ? Math.max(0.75, pixelRatio - 0.25) : stats.fps > 58 ? Math.min(Math.min(devicePixelRatio || 1, 1.5), pixelRatio + 0.125) : pixelRatio;
-            if (target !== pixelRatio) { pixelRatio = target; stats.pixelRatio = target; renderer.setPixelRatio(target); resize(); }
+            const secs = (now - fpsT) / 1000;
+            stats.fps = frames / secs; frames = 0; fpsT = now;
+            const q = QUALITY[level], prMax = Math.min(devicePixelRatio || 1, q.pixelRatio.max), prMin = Math.min(q.pixelRatio.min, prMax, (devicePixelRatio || 1) * 0.75);   // non-Retina screens may go below 1
+            const target = stats.fps < 45 ? Math.max(prMin, pixelRatio - 0.25) : stats.fps > 58 ? Math.min(prMax, pixelRatio + 0.125) : pixelRatio;
+            // quality steps only in Auto, and only once the resolution has no room left (see quality.js)
+            const step = qualityMode === 'auto' ? auto.sample(stats.fps, secs, pixelRatio <= prMin + 1e-3, pixelRatio >= prMax - 1e-3, QUALITY_LEVELS.indexOf(level)) : 0;
+            if (step) setQuality(QUALITY_LEVELS[QUALITY_LEVELS.indexOf(level) - step]);
+            else if (target !== pixelRatio) { pixelRatio = target; stats.pixelRatio = target; renderer.setPixelRatio(target); resize(); }
         }
     }
 
@@ -150,7 +200,12 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
             if (on) { last = 0; raf = requestAnimationFrame(frame); }
             else cancelAnimationFrame(raf);
         },
-        info() { return { triangles: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: stats.fps, pixelRatio: stats.pixelRatio }; },
+        info() { return { triangles: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: stats.fps, pixelRatio: stats.pixelRatio, quality: level, qualityMode }; },
+        // pins a level ('high' | 'medium' | 'low'), or 'auto' to let the frame rate choose again
+        setQuality(l) {
+            qualityMode = l === 'auto' ? 'auto' : normLevel(l); settings.qualityMode = qualityMode; onSettings({ qualityMode });
+            setQuality(qualityMode === 'auto' ? level : qualityMode);
+        },
     };
     window.__cathillWorld = api;   // for diagnostics and the end-to-end test
     return api;
