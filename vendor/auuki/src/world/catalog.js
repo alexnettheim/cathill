@@ -10,6 +10,9 @@ export const ROUTE_LIST = [
     // a pack's meta.palette overrides it. Ventoux's bare summit is pale limestone scree.
     { id: 'mont-ventoux', name: 'Mont Ventoux', palette: { rock: [196, 194, 186], scree: [212, 210, 202] } },
     { id: 'stelvio', name: 'Passo dello Stelvio' },
+    { id: 'palomar', name: 'Palomar Mountain' },
+    { id: 'central-park', name: 'Central Park' },
+    { id: 'prospect-park', name: 'Prospect Park' },
 ];
 
 export const isRouteId = id => typeof id === 'string' && ROUTE_LIST.some(r => r.id === id);

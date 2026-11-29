@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import { parsePack, createRoute, isGzip } from '../../src/world/route.js';
+import { createBridge } from '../../src/world/bridge.js';
+
+if (typeof globalThis.CustomEvent === 'undefined') {
+    globalThis.CustomEvent = class extends Event { constructor(type, init = {}) { super(type); this.detail = init.detail; } };
+}
 import { ROUTE_LIST, DEFAULT_ROUTE, isRouteId, applyHandoffRoute } from '../../src/world/catalog.js';
 
 const ROUTES_DIR = path.join(__dirname, '../../src/world/routes');
@@ -95,7 +100,9 @@ describe('route catalogue', () => {
             let hi = -Infinity; for (const q of pack.data.horizonH) hi = Math.max(hi, height.base + q / height.scale);
             // the Écrins and Grandes Rousses; the Ortler group; around the Ventoux, the Pre-Alps
             // (the high Alps are 100+ km away, beyond the ring and the haze)
-            expect(hi).toBeGreaterThan(id === 'mont-ventoux' ? 1850 : 3500);
+            // Palomar: San Jacinto and San Gorgonio's foothills; NYC: the Palisades at most
+            const minHi = { 'alpe-dhuez': 3500, stelvio: 3500, 'mont-ventoux': 1850, palomar: 1700 }[id] ?? 30;
+            expect(hi).toBeGreaterThan(minHi);
             expect(hi).toBeLessThan(4900);
         }
     });
@@ -193,5 +200,98 @@ describe('Passo dello Stelvio from Prato', () => {
 
     test('the pass is above the treeline: no forest along the top 4 km', () => {
         expect(coverShare(pack, route, pack.meta.landcover.classes.forest, route.L - 4000, route.L)).toBeLessThan(0.05);
+    });
+});
+
+// A synthetic closed loop: a circle of N samples 2 m apart, with a 10 m hill on one side.
+function circleLoop(N = 1000) {
+    const step = 2, L = N * step, R = L / (2 * Math.PI);
+    const X = new Float32Array(N), Z = new Float32Array(N), Y = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const a = i / N * 2 * Math.PI; X[i] = R * Math.sin(a); Z[i] = -R * Math.cos(a); Y[i] = 100 + 10 * Math.sin(a); }
+    return createRoute({ meta: { route: { step, n: N, length: L, loop: true }, origin: { lon: 0, lat: 45 } }, data: { routeX: X, routeZ: Z, routeY: Y } });
+}
+
+describe('loop routes', () => {
+    const r = circleLoop();
+
+    test('ridden distance wraps modulo the lap length, always forwards', () => {
+        expect(r.loop).toBe(true);
+        expect(r.position(0)).toEqual({ s: 0, dir: 1, lap: 0 });
+        const p = r.position(r.L * 2 + 123);
+        expect(p.dir).toBe(1); expect(p.lap).toBe(2); expect(p.s).toBeCloseTo(123, 6);
+        expect(r.position(r.L - 0.5).lap).toBe(0);
+        expect(r.position(r.L + 0.5).s).toBeCloseTo(0.5, 6);
+    });
+
+    test('position, height and grade are continuous across the start/finish', () => {
+        const a = r.L - 1, b = r.L + 1;   // 2 m apart, either side of the seam
+        expect(Math.hypot(r.sample(r.X, a) - r.sample(r.X, b), r.sample(r.Z, a) - r.sample(r.Z, b))).toBeLessThan(2.1);
+        expect(Math.abs(r.elevationAt(a) - r.elevationAt(b))).toBeLessThan(0.1);
+        // the hill's slope at s = 0 is 10 · 2π / L, from samples on both sides of the seam
+        expect(r.grade(0)).toBeCloseTo(10 * 2 * Math.PI / r.L, 4);
+        expect(r.gradeAtDistance(r.L * 3)).toBeCloseTo(r.grade(0) * 100, 4);
+    });
+
+    test('tangent and curvature wrap: no kink at sample 0', () => {
+        const tAngle = i => Math.atan2(r.TX[i], r.TZ[i]);
+        const d = Math.abs(Math.atan2(Math.sin(tAngle(0) - tAngle(r.N - 1)), Math.cos(tAngle(0) - tAngle(r.N - 1))));
+        expect(d).toBeLessThan(0.02);
+        const R = r.L / (2 * Math.PI);
+        expect(Math.abs(r.K[0])).toBeCloseTo(1 / R, 3);
+        expect(Math.abs(r.K[r.N - 1])).toBeCloseTo(1 / R, 3);
+        expect(r.hairpins.length).toBe(0);
+    });
+
+    test('the bridge keeps riding round: lap 3 sits where lap 1 did', () => {
+        const win = new EventTarget();
+        let t = 0;
+        const b = createBridge({ win, route: r, now: () => t });
+        const emit = d => win.dispatchEvent(new CustomEvent('db:distance', { detail: { data: { watchStatus: 'started', distance: d, speedVirtual: 0, sources: { virtualState: 'power' } } } }));
+        emit(500); t += 1000; const f1 = b.frame();
+        emit(500 + 2 * r.L); t += 1000; const f3 = b.frame();
+        expect(f3.dir).toBe(1); expect(f3.lap).toBe(f1.lap + 2);
+        expect(f3.s).toBeCloseTo(f1.s, 0);
+        b.destroy();
+    });
+});
+
+describe('NYC park loops', () => {
+    test('Central Park: the full Park Drive loop, ~6.1 mi, closed, rolling', () => {
+        const { route, pack } = load('central-park');
+        expect(route.loop).toBe(true);
+        expect(route.L).toBeGreaterThan(9500); expect(route.L).toBeLessThan(10100);
+        expect(Math.hypot(route.X[0] - route.X[route.N - 1], route.Z[0] - route.Z[route.N - 1])).toBeLessThan(route.STEP * 1.01);
+        expect(Math.abs(route.Y[0] - route.Y[route.N - 1])).toBeLessThan(0.5);
+        expect(gain(route)).toBeGreaterThan(50); expect(gain(route)).toBeLessThan(130);   // Harlem Hill, Cat Hill
+        expect(maxGrade(route, 300)).toBeGreaterThan(2.5);   // Harlem Hill
+        expect(route.hairpins.length).toBe(0);
+        expect(pack.meta.buildings.length).toBeGreaterThan(3000);   // Manhattan on both sides
+        const lc = pack.meta.landcover.classes;
+        expect(coverShare(pack, route, lc.forest, 0, route.L) + coverShare(pack, route, lc.grass, 0, route.L)).toBeGreaterThan(0.5);
+    });
+
+    test('Prospect Park: the full Park Drive loop, ~3.35 mi, closed', () => {
+        const { route } = load('prospect-park');
+        expect(route.loop).toBe(true);
+        expect(route.L).toBeGreaterThan(5250); expect(route.L).toBeLessThan(5600);
+        expect(Math.hypot(route.X[0] - route.X[route.N - 1], route.Z[0] - route.Z[route.N - 1])).toBeLessThan(route.STEP * 1.01);
+        expect(gain(route)).toBeGreaterThan(20); expect(gain(route)).toBeLessThan(80);
+        expect(route.hairpins.length).toBe(0);
+    });
+});
+
+describe('Palomar Mountain South Grade', () => {
+    const { route } = load('palomar');
+    test('length, gain and grade match pjammcycling #153 (18.9 km, ~1,280 m)', () => {
+        expect(route.loop).toBe(false);
+        expect(route.L).toBeGreaterThan(18000); expect(route.L).toBeLessThan(19400);
+        expect(gain(route)).toBeGreaterThan(1180); expect(gain(route)).toBeLessThan(1360);
+        const avg = (route.elevationAt(route.L) - route.elevationAt(0)) / route.L * 100;
+        expect(avg).toBeGreaterThan(6); expect(avg).toBeLessThan(7.6);
+        expect(maxGrade(route, 1000)).toBeLessThan(10.5);
+    });
+    test('the switchbacks on South Grade (21 numbered)', () => {
+        expect(route.hairpins.length).toBeGreaterThanOrEqual(16);
+        expect(route.hairpins.length).toBeLessThanOrEqual(24);
     });
 });

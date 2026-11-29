@@ -121,7 +121,8 @@ async function makeElevation(bboxLL, zoom) {
 }
 
 // ───────────── route geometry ─────────────
-async function loadRoute(cfg, cfgDir) {
+async function loadRoute(cfg, cfgDir, features) {
+  if (cfg.followRoads) return routeOnFeatures(cfg, features);
   if (cfg.gpx) {
     const xml = fs.readFileSync(path.resolve(cfgDir, cfg.gpx), "utf8");
     const pts = [...xml.matchAll(/<(?:trkpt|rtept)\b[^>]*?lat="([-\d.]+)"[^>]*?lon="([-\d.]+)"|<(?:trkpt|rtept)\b[^>]*?lon="([-\d.]+)"[^>]*?lat="([-\d.]+)"/g)]
@@ -134,6 +135,99 @@ async function loadRoute(cfg, cfgDir) {
   const json = JSON.parse((await cachedFetch(url, { ext: "json" })).toString());
   if (json.code !== "Ok") throw new Error(`OSRM: ${json.code}`);
   return json.routes[0].geometry.coordinates;
+}
+
+// Roads OSRM's public server will not route (car-free park drives): route through the waypoints on
+// the road network of the --osm-file features instead. Ways whose name matches one of
+// cfg.followRoads.prefer cost 1 per metre, any other road `penalty` (default 12), so the line
+// keeps to the named drives; consecutive waypoints a few hundred metres apart fix the direction.
+function routeOnFeatures(cfg, features) {
+  if (!features) throw new Error("followRoads needs --osm-file");
+  const { prefer = [], penalty = 12 } = cfg.followRoads;
+  const pref = name => !!name && prefer.some(p => String(name).toLowerCase().includes(p.toLowerCase()));
+  const key = p => `${p.lon.toFixed(7)},${p.lat.toFixed(7)}`;
+  const ends = [];   // way end nodes: joined to any node within 10 m below (segments rarely share exact points)
+  const nodes = new Map(), adj = [], coord = [], onPref = [];
+  const id = p => { const k = key(p); let i = nodes.get(k); if (i === undefined) { i = coord.length; nodes.set(k, i); coord.push([p.lon, p.lat]); adj.push([]); onPref.push(false); } return i; };
+  const kx = Math.cos(cfg.waypoints[0][1] * Math.PI / 180) * 111320, kz = 110540;
+  const dist = (a, b) => Math.hypot((coord[a][0] - coord[b][0]) * kx, (coord[a][1] - coord[b][1]) * kz);
+  for (const el of features) {
+    const t = el.tags || {};
+    if (el.type !== "way" || !t.highway || !el.geometry || ["steps", "footway", "path"].includes(t.highway) && !pref(t.name)) continue;
+    const w = pref(t.name) ? 1 : penalty;
+    for (let k = 0; k + 1 < el.geometry.length; k++) {
+      const a = id(el.geometry[k]), b = id(el.geometry[k + 1]), d = dist(a, b) * w;
+      adj[a].push([b, d]); adj[b].push([a, d]);
+      if (w === 1) onPref[a] = onPref[b] = true;
+    }
+    ends.push(id(el.geometry[0]), id(el.geometry[el.geometry.length - 1]));
+  }
+  {
+    const cell = new Map(), C = 10, ck = (x, z) => `${x},${z}`;
+    const gx = i => Math.floor(coord[i][0] * kx / C), gz = i => Math.floor(coord[i][1] * kz / C);
+    for (let i = 0; i < coord.length; i++) { const k = ck(gx(i), gz(i)); if (!cell.has(k)) cell.set(k, []); cell.get(k).push(i); }
+    for (const e of ends) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of cell.get(ck(gx(e) + a, gz(e) + b)) || []) {
+      if (j === e) continue; const d = dist(e, j); if (d > C) continue;
+      adj[e].push([j, d * 2 + 1]); adj[j].push([e, d * 2 + 1]);
+    }
+  }
+  // snap only into the largest connected network (stray fragments of a drive are useless)
+  const comp = new Int32Array(coord.length).fill(-1), size = [];
+  for (let s0 = 0; s0 < coord.length; s0++) if (comp[s0] < 0) {
+    const st = [s0], c0 = size.length; comp[s0] = c0; let c = 0;
+    while (st.length) { const u = st.pop(); c++; for (const [v] of adj[u]) if (comp[v] < 0) { comp[v] = c0; st.push(v); } }
+    size.push(c);
+  }
+  const main = size.indexOf(Math.max(...size));
+  const snap = ([lon, lat]) => {
+    let best = -1, bd = Infinity;
+    for (let i = 0; i < coord.length; i++) {
+      if (comp[i] !== main) continue;
+      const d = Math.hypot((coord[i][0] - lon) * kx, (coord[i][1] - lat) * kz) + (onPref[i] ? 0 : 150);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  };
+  function dijkstra(src, dst) {
+    const D = new Float64Array(coord.length).fill(Infinity), prev = new Int32Array(coord.length).fill(-1), heap = [[0, src]];
+    D[src] = 0;
+    const push = e => { heap.push(e); let i = heap.length - 1; while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    while (heap.length) {
+      const [d, u] = pop(); if (u === dst) break; if (d > D[u]) continue;
+      for (const [v, w] of adj[u]) if (d + w < D[v]) { D[v] = d + w; prev[v] = u; push([D[v], v]); }
+    }
+    if (prev[dst] < 0 && src !== dst) throw new Error(`followRoads: no path to ${coord[dst]}`);
+    const path = []; for (let u = dst; u >= 0; u = prev[u]) { path.push(u); if (u === src) break; }
+    return path.reverse();
+  }
+  const ids = cfg.waypoints.map(snap), out = [];
+  if (process.env.DEBUG_ROUTE) ids.forEach((i, k) => log("wp", k, cfg.waypoints[k].join(","), "→", coord[i].map(v => v.toFixed(5)).join(",")));
+  for (let k = 0; k + 1 < ids.length; k++) { const seg = dijkstra(ids[k], ids[k + 1]); out.push(...(out.length ? seg.slice(1) : seg)); }
+  return out.map(i => coord[i]);
+}
+
+// A closed loop resampled to an even step that divides its length exactly, so sample n-1 runs on
+// to sample 0 one step later (no seam). The Catmull-Rom wraps round the closing point.
+function resampleLoop(P, approxStep) {
+  const Q = Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 1 ? P.slice(0, -1) : P.slice();
+  const m = Q.length, g = i => Q[((i % m) + m) % m];
+  const cr = (p0, p1, p2, p3, t) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  const dense = [];
+  for (let i = 0; i < m; i++) {
+    const p0 = g(i - 1), p1 = g(i), p2 = g(i + 1), p3 = g(i + 2);
+    const n = Math.max(1, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 1.0));
+    for (let k = 0; k < n; k++) { const t = k / n; dense.push([cr(p0[0], p1[0], p2[0], p3[0], t), cr(p0[1], p1[1], p2[1], p3[1], t)]); }
+  }
+  dense.push(dense[0]);
+  const s = [0]; for (let i = 1; i < dense.length; i++) s.push(s[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
+  const L = s[s.length - 1], n = Math.round(L / approxStep), step = L / n, X = new Float32Array(n), Z = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++) {
+    const si = i * step; while (j < dense.length - 2 && s[j + 1] < si) j++;
+    const t = clamp((si - s[j]) / ((s[j + 1] - s[j]) || 1), 0, 1);
+    X[i] = lerp(dense[j][0], dense[j + 1][0], t); Z[i] = lerp(dense[j][1], dense[j + 1][1], t);
+  }
+  return { X, Z, n, length: L, step, loop: true };
 }
 
 // Centripetal-ish Catmull-Rom through the OSM nodes, resampled to a fixed arc-length step.
@@ -177,6 +271,16 @@ function curvatures(X, Z) {
 // pinned back to the mapped road at both ends, so nothing drifts. A few passes, then resample.
 // Where a hairpin's mapped legs are only w apart, its radius cannot exceed about w / 2.
 function smoothCentreline(R, step, minR, maxDev) {
+  if (R.loop) {   // smooth a copy padded with the loop's own ends, keep the middle, close it again
+    const pad = Math.min(Math.floor(R.n / 3), Math.round(400 / R.step)), n0 = R.n, X = [], Z = [];
+    for (let i = -pad; i < n0 + pad; i++) { const j = ((i % n0) + n0) % n0; X.push(R.X[j]); Z.push(R.Z[j]); }
+    const r = smoothCentreline({ X: Float32Array.from(X), Z: Float32Array.from(Z), n: X.length, open: true }, R.step, minR, maxDev);
+    const mid = []; for (let i = pad; i < pad + n0; i++) mid.push([r.raw.X[i], r.raw.Z[i]]);
+    const out = resampleLoop(mid, step);
+    const after = curvatures(out.X, out.Z);
+    let tight = 0; for (const v of after) if (v > 1.05 / minR) tight++;
+    return { ...r, R: out, after: Math.max(...after), tight };
+  }
   const n = R.n, X0 = Float64Array.from(R.X), Z0 = Float64Array.from(R.Z);
   let X = Float64Array.from(R.X), Z = Float64Array.from(R.Z);
   const kMax = 1 / minR, before = Math.max(...curvatures(X, Z));
@@ -246,6 +350,7 @@ function smoothCentreline(R, step, minR, maxDev) {
   }
   let dev = 0, devAt = 0; for (let i = 0; i < n; i++) { const d = Math.hypot(X[i] - X0[i], Z[i] - Z0[i]); if (d > dev) { dev = d; devAt = i; } }
   if (process.env.DEBUG_RADIUS) { const big = []; for (let i = 0; i < n; i += 5) { const d = Math.hypot(X[i] - X0[i], Z[i] - Z0[i]); if (d > maxDev) big.push(`${(i * step / 1000).toFixed(2)}:${d.toFixed(1)}`); } log("shift>", maxDev, big.join(" ")); }
+  if (R.open) return { raw: { X, Z }, before, iterations: it, dev };   // a padded loop: the caller closes it
   const out = resample(Array.from(X, (x, i) => [x, Z[i]]), step);
   const after = curvatures(out.X, out.Z);
   let tight = 0; for (const v of after) if (v > kMax * 1.05) tight++;
@@ -348,8 +453,8 @@ function fillRings(grid, rings, value) {
 }
 
 function buildingHeight(t) {
-  const h = parseFloat(t.height); if (h > 0) return clamp(h, 2.5, 120);
-  const lv = parseFloat(t["building:levels"]); if (lv > 0) return clamp(lv * 3 + 1, 3, 120);
+  const h = parseFloat(t.height); if (h > 0) return clamp(h, 2.5, 600);   // Manhattan supertalls reach ~470 m
+  const lv = parseFloat(t["building:levels"]); if (lv > 0) return clamp(lv * 3 + 1, 3, 600);
   return { garage: 3, garages: 3, shed: 3, hut: 3, roof: 4, church: 14, apartments: 13, hotel: 14 }[t.building] || 7;
 }
 
@@ -363,9 +468,12 @@ async function main() {
   const FAR_SIZE = cfg.farSize || 16000, FAR_SP = cfg.farSpacing || 50;
 
   // 1. route → local metres → smooth 2 m centreline
-  const ll = await loadRoute(cfg, path.dirname(cfgPath));
+  const osmFileArg = args.find(a => a.startsWith("--osm-file="))?.slice(11);
+  const osmDoc = osmFileArg ? JSON.parse(fs.readFileSync(osmFileArg, "utf8")) : null;
+  const ll = await loadRoute(cfg, path.dirname(cfgPath), osmDoc?.elements);
   const proj = makeProjection(ll[0][0], ll[0][1]);
-  const R0 = resample(dedupe(ll.map(p => proj.toLocal(p[0], p[1]))), STEP);
+  const local = dedupe(ll.map(p => proj.toLocal(p[0], p[1])));
+  const R0 = cfg.loop ? resampleLoop(local, STEP) : resample(local, STEP);
   const sm = smoothCentreline(R0, STEP, cfg.minRadiusM || 8, cfg.maxCentreShiftM || 6);
   const R = sm.R;
   log(`route ${cfg.id}: ${ll.length} nodes, ${(R.length / 1000).toFixed(2)} km; centreline min radius ${(1 / sm.before).toFixed(1)} → ${(1 / sm.after).toFixed(1)} m `
@@ -406,9 +514,8 @@ async function main() {
 
   // 3. OSM features (optional)
   let osm = null, osmGenerator = "openstreetmap";
-  const osmFile = args.find(a => a.startsWith("--osm-file="))?.slice(11);
-  if (osmFile) {
-    const doc = JSON.parse(fs.readFileSync(osmFile, "utf8"));
+  if (osmDoc) {
+    const doc = osmDoc;
     osm = doc.elements; if (doc.generator === "overture") osmGenerator = "overture";
     log(`osm (file${osmGenerator === "overture" ? ", Overture" : ""}): ${osm.length} elements`);
   }
@@ -438,10 +545,11 @@ async function main() {
       i = j;
     }
   }
+  const wrapR = !!R.loop;   // a loop's profile smooths round the start/finish
   const gauss = (arr, sigma) => { // sigma in samples
     const r = Math.ceil(sigma * 3), w = []; for (let k = -r; k <= r; k++) w.push(Math.exp(-k * k / (2 * sigma * sigma)));
     const out = new Float32Array(arr.length);
-    for (let i = 0; i < arr.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const q = clamp(i + k, 0, arr.length - 1); s += arr[q] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
+    for (let i = 0; i < arr.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const q = wrapR && arr.length === R.n ? (((i + k) % R.n) + R.n) % R.n : clamp(i + k, 0, arr.length - 1); s += arr[q] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
     return out;
   };
   // DEM pixels straddle the road where it is cut across a slope, so the raw profile is noisy. Smooth
@@ -602,7 +710,7 @@ async function main() {
   const meta = {
     format: "cathill-route", version: compress ? 2 : 1, id: cfg.id, name: cfg.name, subtitle: cfg.subtitle || "",
     origin: { lon: proj.lon0, lat: proj.lat0 }, axes: "x=east z=south y=up, metres",
-    route: { step: STEP, n: R.n, length: R.length, start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" },
+    route: { step: R.step || STEP, n: R.n, length: R.length, ...(R.loop ? { loop: true } : {}), start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" },
       ...(cfg.hairpinMinKm ? { hairpinFrom: cfg.hairpinMinKm * 1000 } : {}) },
     near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
     far: { x0: far.x0, z0: far.z0, sp: FAR_SP, nx: far.nx, nz: far.nz },
@@ -617,7 +725,7 @@ async function main() {
       osm ? "Map data © OpenStreetMap contributors (ODbL)" : null,
       osm && osmGenerator === "overture" ? "Overture Maps Foundation (ODbL/CDLA)" : null,
       "Elevation: AWS Terrain Tiles (Mapzen Terrarium; SRTM, EU-DEM and others)",
-      cfg.gpx ? null : "Route: OSRM",
+      cfg.gpx || cfg.followRoads ? null : "Route: OSRM",   // followRoads: routed on the map data above
     ].filter(Boolean),
     builtAt: new Date().toISOString().slice(0, 10),
   };

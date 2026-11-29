@@ -1,0 +1,17 @@
+{
+  "id": "central-park",
+  "name": "Central Park",
+  "subtitle": "Park Drive loop from Engineers' Gate · Harlem Hill, Cat Hill",
+  "start": "Engineers' Gate",
+  "finish": "Engineers' Gate",
+  "loop": true,
+  "followRoads": { "prefer": ["East Drive", "West Drive", "Center Drive"], "penalty": 12 },
+  "waypoints": [[-73.9590, 40.7853], [-73.9548, 40.7920], [-73.9560, 40.7990], [-73.9600, 40.7975],
+    [-73.9630, 40.7925], [-73.9690, 40.7860], [-73.9745, 40.7790], [-73.9770, 40.7740], [-73.9800, 40.7690],
+    [-73.9744, 40.7698], [-73.9712, 40.7701], [-73.9680, 40.7750], [-73.9655, 40.7790],
+    [-73.9620, 40.7825], [-73.9590, 40.7853]],
+  "corridorMargin": 500,
+  "profileSmoothM": 60,
+  "maxGrade": 0.09,
+  "minRadiusM": 12
+}
