@@ -60,7 +60,8 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 04:40 UTC — Overture features (3.5k buildings), CC0 assets, module split, startup-state fix; pushed.
 - 04:45 UTC — launched parallel graphics agents in worktrees: terrain/road, buildings, vegetation/rider.
 - 05:22 UTC — usage limit paused all agents 04:55–05:20; resumed terrain/road, buildings and vegetation/rider agents in their worktrees.
-- 05:55 UTC — merged BeamNG-style buildings (roof types, shader windows/balconies, 121k tris total); tracked vendor/auuki/package-lock.json (fresh-clone build fix).
-- 06:35 UTC — merged trees (glb spruce/larch + 8-view impostors), verge plants, posed rider on drop-bar bike; e2e 10/10 (808k tris, 172 calls). Next: terrain/road/lighting merge (too dark now), trees off building footprints/side roads, rider arm shape.
-- 07:30 UTC — merged terrain/road/sky (textured splat, per-vertex sky visibility + terrain shadow, asphalt + shader lines, height haze). e2e 10/10. Next: tonal balance (scene too dark from above), asphalt crack repetition, side-road look.
-- 07:50 UTC — merged trees-off-buildings/roads, slimmer rider arms, grey bark, pointerup start in screenshot helper. e2e 10/10 (782k tris, 167 calls).
+- 05:58 UTC — merged BeamNG-style buildings (roof types, shader windows/balconies, 121k tris total); tracked vendor/auuki/package-lock.json (fresh-clone build fix).
+- 06:11 UTC — merged trees (glb spruce/larch + 8-view impostors), verge plants, posed rider on drop-bar bike; e2e 10/10 (808k tris, 172 calls). Next: terrain/road/lighting merge (too dark now), trees off building footprints/side roads, rider arm shape.
+- 06:17 UTC — merged terrain/road/sky (textured splat, per-vertex sky visibility + terrain shadow, asphalt + shader lines, height haze). e2e 10/10. Next: tonal balance (scene too dark from above), asphalt crack repetition, side-road look.
+- 06:20 UTC — merged trees-off-buildings/roads, slimmer rider arms, grey bark, pointerup start in screenshot helper. e2e 10/10 (782k tris, 167 calls).
+- 06:23 UTC — check-in: tone/road polish and quality-levels agents running. (Earlier log times corrected to commit times.)
