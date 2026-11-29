@@ -129,8 +129,11 @@ overlay. Budgets met in software-rendered tests (≤ ~1.07 M tris, ≤ ~210 call
 real MacBook fps unmeasured.
 
 **Known issues / next:**
-- Palomar ~9 km: a switchback leg sits on a raised embankment (profile smoothing drifts above the DEM
-  where legs stack) — clamp smoothed profile to ±2 m of the DEM in build-route.js and rebuild.
+- Palomar: profile drift from the DEM reduced 6.4 m → 3.2 m (new opt-in `profileTolM`, set to 2 for
+  Palomar; every build now logs the worst drift). A switchback leg seen from ~9 km still sits on a
+  narrow ridge with wall faces: no bridge there — it is the stacked-hairpin carving (the cut that keeps
+  terrain clear of the lower leg drops the slope steeply beside the upper leg, build-route.js step 5).
+  Next: soften the cap between legs that are >~15 m apart horizontally, then rebuild packs.
 - Palomar near summit on High ≈ 330 draw calls (close to the 350 budget).
 - Calendar-side route picker deferred (Ride page Route ▾ and handoff routeId work).
 - Thin dark line at the kerb edge on NYC flush roads; Central Park lawns sparse-tree rule is generic.

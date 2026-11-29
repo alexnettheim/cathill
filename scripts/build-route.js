@@ -590,6 +590,31 @@ async function main() {
     Ys = gauss(Ys, 2);
   }
 
+  // Long smoothing can lift a leg metres off the hillside where hairpin legs stack (the window mixes
+  // in the leg above), which renders as a raised embankment. Opt-in per route ("profileTolM"): keep
+  // the smoothed profile within ± tol of the DEM (bridges/tunnels exempt) by clamp → light re-smooth
+  // passes, then re-apply the grade cap.
+  const devOf = () => { let worst = 0, at = 0; for (let i = 0; i < R.n; i++) if (!structure[i] && Math.abs(Ys[i] - Y[i]) > Math.abs(worst)) { worst = Ys[i] - Y[i]; at = i; } return { worst, km: at * STEP / 1000 }; };
+  { const d = devOf(); log(`profile: worst drift from the DEM ${d.worst.toFixed(1)} m at km ${d.km.toFixed(2)}`); }
+  if (cfg.profileTolM) {
+    const tol = cfg.profileTolM;
+    for (let pass = 0; pass < 40; pass++) {
+      for (let i = 0; i < R.n; i++) if (!structure[i]) Ys[i] = clamp(Ys[i], Y[i] - tol, Y[i] + tol);
+      Ys = gauss(Ys, 12 / STEP);
+    }
+    for (let i = 0; i < R.n; i++) if (!structure[i]) Ys[i] = clamp(Ys[i], Y[i] - tol * 1.25, Y[i] + tol * 1.25);
+    Ys = gauss(Ys, 4 / STEP);
+    for (let pass = 0; pass < 100; pass++) {
+      let changed = false;
+      for (let i = win; i < R.n; i++) {
+        const g = (Ys[i] - Ys[i - win]) / (win * STEP);
+        if (Math.abs(g) > maxGrade + 0.01) { const ex = (Math.abs(g) - maxGrade - 0.01) * win * STEP * Math.sign(g) / 2; Ys[i] -= ex; Ys[i - win] += ex; changed = true; }
+      }
+      if (!changed) break;
+    }
+    const d = devOf(); log(`profile: within ±${tol} m of the DEM → worst drift now ${d.worst.toFixed(1)} m at km ${d.km.toFixed(2)}`);
+  }
+
   // 5. near terrain with the road bench carved in
   const nN = near.nx * near.nz, HN = new Float32Array(nN);
   for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) HN[j * near.nx + i] = hNear(near.x0 + i * NEAR_SP, near.z0 + j * NEAR_SP);
