@@ -8,7 +8,7 @@ This checklist covers what only the real trainer can prove. Use Chrome on the Ma
 2. In Ride: **Settings** → check weight (72.6 kg) and FTP; make sure *Virtual speed source* is **power**
    (the world warns in its panel if it is set to trainer speed).
 3. Connect the KICKR Core (Sensors → Trainer) and the HR strap.
-4. Click **3D world** (top right). The climb loads in 1–3 s; the panel says "Start the workout to ride the climb."
+4. Click **3D world** (top right) and pick a climb with **Route ▾** (Alpe d'Huez, Mont Ventoux, Stelvio). It loads in 1–3 s; the panel says "Start the workout to ride the climb."
 
 ## A. ERG workout (the main use)
 | Check | Expected |
@@ -30,6 +30,14 @@ This checklist covers what only the real trainer can prove. Use Chrome on the Ma
 4. Switch back to ERG: resistance returns to the target watts.
 
 ## C. Edge cases
+- Let an ERG workout run to its end → Auuki switches to SIM at 0 % after the last step; the world must
+  NOT add climb resistance during the cool-down (it stays out of SIM it did not ask for).
+- Road feel on, then switch route (Route ▾) mid-ride → resistance follows the new climb after the
+  rebuild; switch route and immediately turn 3D off → resistance returns to flat/ERG.
+- Road feel at 50 % → the KICKR feels half the grade, but the saved activity's altitude gain matches
+  the real climb (difficulty only scales the trainer).
+- With GPS in activity on, turn GPS off mid-ride → later records have no position (no frozen point).
+- Minimise Chrome or open Auuki Settings during a SIM ride → resistance keeps following the road.
 - Turn the world off mid-ride → Auuki's slope returns to 0; ERG unaffected; ride keeps recording.
 - Reload the page mid-ride → world re-enables itself (remembered) and places the rider at Auuki's distance.
 - Lose the trainer connection → rider coasts to a stop; on reconnect it continues.
