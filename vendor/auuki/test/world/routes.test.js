@@ -82,6 +82,24 @@ describe('route catalogue', () => {
         }
     });
 
+    test('each pack carries a horizon ring (~120 km, ≤ 300 KB extra) covering the far grid', () => {
+        for (const { id } of ROUTE_LIST) {
+            const { pack } = load(id);
+            const { horizon: hz, far, height } = pack.meta;
+            expect(hz).toBeDefined();
+            expect((hz.nx - 1) * hz.sp).toBeGreaterThan(100000);
+            expect(pack.data.horizonH.length).toBe(hz.nx * hz.nz);
+            expect(hz.x0).toBeLessThan(far.x0); expect(hz.x0 + (hz.nx - 1) * hz.sp).toBeGreaterThan(far.x0 + (far.nx - 1) * far.sp);
+            const gz = zlib.gzipSync(Buffer.from(pack.data.horizonH.buffer, pack.data.horizonH.byteOffset, pack.data.horizonH.byteLength)).length;
+            expect(gz).toBeLessThan(300 * 1024 * 1.6);   // raw values; the pack stores them delta coded (~2× smaller)
+            let hi = -Infinity; for (const q of pack.data.horizonH) hi = Math.max(hi, height.base + q / height.scale);
+            // the Écrins and Grandes Rousses; the Ortler group; around the Ventoux, the Pre-Alps
+            // (the high Alps are 100+ km away, beyond the ring and the haze)
+            expect(hi).toBeGreaterThan(id === 'mont-ventoux' ? 1850 : 3500);
+            expect(hi).toBeLessThan(4900);
+        }
+    });
+
     test('route ids are validated', () => {
         expect(isRouteId('stelvio')).toBe(true);
         expect(isRouteId('nope')).toBe(false);

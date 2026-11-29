@@ -16,6 +16,7 @@ import { buildRoad } from './road.js';
 import { buildForests } from './vegetation.js';
 import { buildBuildings } from './buildings.js';
 import { buildRibbons } from './overlays.js';
+import { buildHorizon } from './horizon.js';
 import { createRider } from './rider.js';
 import { createHud } from './hud.js';
 import { QUALITY, QUALITY_LEVELS, normLevel, autoQuality } from './quality.js';
@@ -72,6 +73,10 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     const forest = buildForests(ctx);
     const buildings = buildBuildings(ctx);
     buildRibbons(ctx);
+    const horizon = buildHorizon(ctx);   // distant panorama, if the pack has one
+    // the panorama reaches ~85 km (corners of a 120 km square); a 0.5 m near plane keeps depth
+    // precision near the rider better than before (it is set by near, hardly by far)
+    camera.near = 0.5; camera.far = horizon ? 95000 : camera.far; camera.updateProjectionMatrix();
 
     const riderApi = createRider();
     const { group: rider, wheels, body, poseLegs } = riderApi;
@@ -135,6 +140,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         else if (mode === 'side') want = p.clone().addScaledVector(right, -5.5).addScaledVector(fwd, 1.5).add(V3(0, 1.5, 0));
         else if (mode === 'high') { want = p.clone().addScaledVector(fwd, -30).add(V3(0, 24, 0)); look = p.clone().addScaledVector(fwd, 12); }
         else { want = p.clone().add(V3(0, 1.62, 0)).addScaledVector(fwd, 0.25); look = p.clone().add(V3(0, 1.3, 0)).addScaledVector(fwd, 20); }
+        if (viewPano) { want = p.clone().add(V3(0, viewPano, 0)); look = want.clone().addScaledVector(fwd, 1000).add(V3(0, -20, 0)); }   // diagnostics
         const floor = groundAt(want.x, want.z) + 1.4; if (want.y < floor) want.y = floor;
         if (!camInit || camPos.distanceTo(want) > 60) { camPos.copy(want); camLook.copy(look); camInit = true; }   // first frame or a jump
         const k = mode === 'rider' ? 1 : 1 - Math.exp(-dt * 3.2);
@@ -174,7 +180,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         body.rotation.x = st.running && st.power > st.powerTarget * 1.15 && st.grade > 6 ? Math.sin(crank) * 0.03 : 0;
         rider.visible = ui.camera !== 'rider';
         sun.position.copy(p).addScaledVector(SUN_DIR, 400); sun.target.position.copy(p);
-        updateCamera(dt, p, fwd);
+        updateCamera(dt, p, viewBearing === null ? fwd : V3(Math.sin(viewBearing), 0, -Math.cos(viewBearing)));
         forest.update(camera, dt);
         renderer.render(scene, camera);
         stats.frameMs += (rawMs - stats.frameMs) * 0.1; stats.cpuMs += (performance.now() - t0 - stats.cpuMs) * 0.1;
@@ -202,9 +208,9 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         }
     }
 
-    let destroyed = false;
+    let destroyed = false, viewBearing = null, viewPano = 0;   // diagnostics: point the camera at a compass bearing
     const api = {
-        stats, route, bridge, buildings, routeId,
+        stats, route, bridge, buildings, routeId, horizon,
         setActive(on) {
             if (destroyed || on === active) return;
             active = on; bridge.setEnabled(on);
@@ -212,6 +218,9 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
             else cancelAnimationFrame(raf);
         },
         info() { return { triangles: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: stats.fps, pixelRatio: stats.pixelRatio, quality: level, qualityMode }; },
+        // screenshots/diagnostics: aim the camera at a compass bearing in degrees (null = follow the road)
+        // and optionally lift it `pano` metres above the rider, looking level (a panorama check)
+        setViewBearing(deg, pano = 0) { viewBearing = deg === null || deg === undefined ? null : deg * Math.PI / 180; viewPano = viewBearing === null ? 0 : +pano || 0; },
         // pins a level ('high' | 'medium' | 'low'), or 'auto' to let the frame rate choose again
         setQuality(l) {
             qualityMode = l === 'auto' ? 'auto' : normLevel(l); settings.qualityMode = qualityMode; onSettings({ qualityMode });

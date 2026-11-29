@@ -389,6 +389,21 @@ async function main() {
   const hNear = (x, z) => { const [lo, la] = proj.toLonLat(x, z); return eNear(lo, la); };
   const hFar = (x, z) => { const [lo, la] = proj.toLonLat(x, z); return eFar(lo, la); };
 
+  // 2b. horizon ring (optional section "horizonH"): a coarse square ~120 km wide around the route
+  // for the distant panorama beyond the far grid. "horizon": false in the config leaves it out.
+  let horizon = null, HH = null;
+  if (cfg.horizon !== false) {
+    const H_SP = cfg.horizonSpacing || 450, half = (cfg.horizonSize || 120000) / 2;
+    horizon = { x0: Math.round((cx - half) / H_SP) * H_SP, z0: Math.round((cz - half) / H_SP) * H_SP, sp: H_SP };
+    horizon.nx = horizon.nz = Math.ceil(2 * half / H_SP) + 1;
+    const eHor = await makeElevation(bboxLL(horizon), cfg.horizonZoom || 9);
+    HH = new Float32Array(horizon.nx * horizon.nz);
+    for (let j = 0; j < horizon.nz; j++) for (let i = 0; i < horizon.nx; i++) {
+      const [lo, la] = proj.toLonLat(horizon.x0 + i * H_SP, horizon.z0 + j * H_SP);
+      HH[j * horizon.nx + i] = Math.max(-50, eHor(lo, la));   // sea and no-data stay near sea level
+    }
+  }
+
   // 3. OSM features (optional)
   let osm = null, osmGenerator = "openstreetmap";
   const osmFile = args.find(a => a.startsWith("--osm-file="))?.slice(11);
@@ -578,7 +593,7 @@ async function main() {
 
   // 9. encode
   let hMin = Infinity, hMax = -Infinity;
-  for (const H of [HN, HF]) for (let q = 0; q < H.length; q++) { hMin = Math.min(hMin, H[q]); hMax = Math.max(hMax, H[q]); }
+  for (const H of [HN, HF, HH || []]) for (let q = 0; q < H.length; q++) { hMin = Math.min(hMin, H[q]); hMax = Math.max(hMax, H[q]); }
   const qBase = Math.floor(hMin) - 5, qMax = hMax;
   const qScale = (qMax - qBase) * 10 < 65535 ? 10 : 65535 / (qMax - qBase + 1);
   const q16 = H => Uint16Array.from(H, h => Math.round((h - qBase) * qScale));
@@ -591,6 +606,7 @@ async function main() {
       ...(cfg.hairpinMinKm ? { hairpinFrom: cfg.hairpinMinKm * 1000 } : {}) },
     near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
     far: { x0: far.x0, z0: far.z0, sp: FAR_SP, nx: far.nx, nz: far.nz },
+    ...(horizon ? { horizon: { x0: horizon.x0, z0: horizon.z0, sp: horizon.sp, nx: horizon.nx, nz: horizon.nz } } : {}),
     height: { base: qBase, scale: qScale },
     landcover: { classes: LC, source: osm ? osmGenerator : "procedural" },
     buildings: bOut,
@@ -613,6 +629,7 @@ async function main() {
     ["routeX", R.X], ["routeZ", R.Z], ["routeY", Ys], ["routeStructure", structure],
     ["nearH", nearHq, nearHx], ["nearLC", lcNear.data], ["farH", farHq, farHx], ["farLC", lcFar.data],
   ];
+  if (horizon) sections.push(["horizonH", ...grid(q16(HH), horizon)]);
   let off = 0; meta.sections = {};
   for (const [name, arr, extra] of sections) { off = Math.ceil(off / 4) * 4; meta.sections[name] = { type: arr.constructor.name, offset: off, length: arr.length, ...extra }; off += arr.byteLength; }
   const json = Buffer.from(JSON.stringify(meta));
@@ -628,7 +645,7 @@ async function main() {
   if (compress) log(`v2 pack: ${(raw.length / 1048576).toFixed(2)} MB uncompressed`);
   const gain = Ys[R.n - 1] - Ys[0];
   log(`profile ${Ys[0].toFixed(0)} → ${Ys[R.n - 1].toFixed(0)} m (${gain >= 0 ? "+" : ""}${gain.toFixed(0)} m, ${(gain / R.length * 100).toFixed(1)} % avg)`);
-  log(`near ${near.nx}×${near.nz} @ ${NEAR_SP} m, far ${far.nx}×${far.nz} @ ${FAR_SP} m`);
+  log(`near ${near.nx}×${near.nz} @ ${NEAR_SP} m, far ${far.nx}×${far.nz} @ ${FAR_SP} m` + (horizon ? `, horizon ${horizon.nx}×${horizon.nz} @ ${horizon.sp} m` : ""));
   log(`wrote ${path.relative(ROOT, outFile)} (${(fs.statSync(outFile).size / 1048576).toFixed(2)} MB)`);
 }
 
