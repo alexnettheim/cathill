@@ -47,7 +47,7 @@ A route config names the start/finish and OSRM waypoints (or a GPX file) plus op
 `vendor/auuki/src/world/`: `index.js` (toggle, settings, mount/remount) · `bridge.js` (Auuki ⇄ world)
 · `route.js` (pack format, route maths) · `world.js` (scene, loop) · `terrain.js` · `road.js` ·
 `vegetation.js` · `buildings.js` (+ `building-geometry.js`, `building-material.js`) · `overlays.js` ·
-`horizon.js` · `sky.js` · `rider.js` · `hud.js` · `quality.js` · `catalog.js` · `devsim.js` (`?world-sim`).
+`horizon.js` · `sky.js` · `rider.js` (body, kit shader, bike, procedural cycling motion) · `hud.js` · `quality.js` · `catalog.js` · `devsim.js` (`?world-sim`).
 
 Tests: `npm test` (unit, incl. `vendor/auuki/test/world`), `npm run test:world` (browser end-to-end
 data path). Status log and backlog: `docs/world-status.md`. Real-trainer checklist:
@@ -56,4 +56,5 @@ data path). Status log and backlog: `docs/world-status.md`. Real-trainer checkli
 ## Credits
 Map data © OpenStreetMap contributors (ODbL), via Overture Maps Foundation (ODbL/CDLA). Elevation: AWS
 Terrain Tiles (Mapzen Terrarium; SRTM, EU-DEM and others). Routing: OSRM. Textures and models: CC0 from
-Poly Haven, ambientCG and Quaternius — see `vendor/auuki/src/world/assets/LICENSES.md`.
+Poly Haven, ambientCG and Quaternius; the rider's body from MakeHuman (CC0 assets, rebuilt with
+`scripts/build-rider-mesh.js`) — see `vendor/auuki/src/world/assets/LICENSES.md`.

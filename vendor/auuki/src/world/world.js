@@ -81,8 +81,8 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     // precision near the rider better than before (it is set by near, hardly by far)
     camera.near = 0.5; camera.far = horizon ? 95000 : camera.far; camera.updateProjectionMatrix();
 
-    const riderApi = createRider();
-    const { group: rider, wheels, body, poseLegs } = riderApi;
+    const riderApi = createRider(QUALITY[level].rider);
+    const { group: rider, wheels, poseLegs } = riderApi;
     scene.add(rider);
 
     const ui = createHud({ hud, route, meta, settings, onSettings, routes: ROUTE_LIST.filter(r => ROUTES[r.id]), routeId });
@@ -93,7 +93,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     function setQuality(next, { remember = true } = {}) {
         level = normLevel(next); const q = QUALITY[level];
         ctx.quality = q; ctx.qualityLevel = level;
-        riderApi.setShadow(q.riderShadow);
+        riderApi.setShadow(q.riderShadow); riderApi.setQuality?.(q.rider);
         buildings.setQuality?.(q);
         if (sun.shadow.mapSize.x !== q.shadowMap) {
             sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
@@ -136,7 +136,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     if (devSim) import('./devsim.js').then(m => m.startDevSim());
 
     // ── camera, resize, loop ──
-    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(); let camInit = false;
+    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(); let camInit = false, camSnap = false;
     function updateCamera(dt, p, fwd) {
         // chase framing keeps the rider in the upper half, clear of the Ride page's bottom panels
         const right = V3(fwd.z, 0, -fwd.x); let want, look = p.clone().add(V3(0, -0.6, 0)).addScaledVector(fwd, 5);
@@ -148,8 +148,8 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         if (viewPano) { want = p.clone().add(V3(0, viewPano, 0)); look = want.clone().addScaledVector(fwd, 1000).add(V3(0, -20, 0)); }   // diagnostics
         const floor = groundAt(want.x, want.z) + 1.4; if (want.y < floor) want.y = floor;
         if (!camInit || camPos.distanceTo(want) > 60) { camPos.copy(want); camLook.copy(look); camInit = true; }   // first frame or a jump
-        const k = mode === 'rider' ? 1 : 1 - Math.exp(-dt * 3.2);
-        camPos.lerp(want, k); camLook.lerp(look, mode === 'rider' ? 1 : 1 - Math.exp(-dt * 6));
+        const k = mode === 'rider' || camSnap ? 1 : 1 - Math.exp(-dt * 3.2);
+        camPos.lerp(want, k); camLook.lerp(look, mode === 'rider' || camSnap ? 1 : 1 - Math.exp(-dt * 6));
         const f2 = groundAt(camPos.x, camPos.z) + 1.1; if (camPos.y < f2) camPos.y = f2;
         camera.position.copy(camPos); camera.lookAt(camLook);
     }
@@ -181,8 +181,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         lean = lerp(lean, leanT, 1 - Math.exp(-dt * 5)); rider.rotation.z = -lean;
         for (const w of wheels) w.rotation.x += smoothSpeed * dt / 0.335;
         crank += (st.running ? st.cadence : 0) / 60 * Math.PI * 2 * dt; poseLegs(crank);
-        riderApi.update(dt, { speed: smoothSpeed, cadence: st.cadence, power: st.power, grade: st.grade, lean, running: st.running });
-        body.rotation.x = st.running && st.power > st.powerTarget * 1.15 && st.grade > 6 ? Math.sin(crank) * 0.03 : 0;
+        riderApi.update(dt, { speed: smoothSpeed, cadence: st.cadence, power: st.power, powerTarget: st.powerTarget, grade: st.grade, lean, running: st.running });
         rider.visible = ui.camera !== 'rider';
         sun.position.copy(p).addScaledVector(SUN_DIR, 400); sun.target.position.copy(p);
         updateCamera(dt, p, viewBearing === null ? fwd : V3(Math.sin(viewBearing), 0, -Math.cos(viewBearing)));
@@ -226,6 +225,8 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
         // screenshots/diagnostics: aim the camera at a compass bearing in degrees (null = follow the road)
         // and optionally lift it `pano` metres above the rider, looking level (a panorama check)
         setViewBearing(deg, pano = 0) { viewBearing = deg === null || deg === undefined ? null : deg * Math.PI / 180; viewPano = viewBearing === null ? 0 : +pano || 0; },
+        // screenshots at software-WebGL frame rates: the camera follows without smoothing
+        setCameraSnap(on) { camSnap = !!on; },
         // pins a level ('high' | 'medium' | 'low'), or 'auto' to let the frame rate choose again
         setQuality(l) {
             qualityMode = l === 'auto' ? 'auto' : normLevel(l); settings.qualityMode = qualityMode; onSettings({ qualityMode });

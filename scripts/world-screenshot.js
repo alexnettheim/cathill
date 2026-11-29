@@ -1,5 +1,5 @@
 // Dev helper: screenshots of the 3D world on the built Ride page (serve dist first, default :4173).
-// usage: [BASE_URL=http://127.0.0.1:4173] [ROUTE=alpe-dhuez] [QUALITY=high|medium|low] [VIEW=bearing° [PANO=metres]] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
+// usage: [BASE_URL=http://127.0.0.1:4173] [POWER=watts held after the jump, default 0] [ROUTE=alpe-dhuez] [QUALITY=high|medium|low] [VIEW=bearing° [PANO=metres]] [UI=1] [SNAP=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
 // Feeds trainer power so Auuki's watch starts, jumps Auuki's distance, hides the page UI unless UI=1.
 const { chromium } = require('playwright');
 (async () => {
@@ -24,8 +24,9 @@ const { chromium } = require('playwright');
       await p.waitForTimeout(700);
       const d = await p.evaluate(() => window.__cathillWorld.bridge.raw()?.distance ?? -1);
       if (k % 10 === 9) console.log('dbg', k, d, await p.evaluate(() => window.__cathillWorld.bridge.raw()?.watchStatus));
-      if (Math.abs(d - dist) < 60) { await p.evaluate(() => { window.__pw = 0; }); break; }
+      if (Math.abs(d - dist) < 60) { await p.evaluate(w => { window.__pw = w; }, +(process.env.POWER || 0)); break; }
     }
+    if (process.env.SNAP) await p.evaluate(() => window.__cathillWorld.setCameraSnap(true));   // camera without smoothing (slow software WebGL)
     if (process.env.VIEW) await p.evaluate(([v, h]) => window.__cathillWorld.setViewBearing(+v, +h), [process.env.VIEW, process.env.PANO || 0]);   // compass bearing; PANO=m lifts the camera
     if (!process.env.UI) await p.addStyleTag({ content: 'body > *:not(#world-root) { visibility: hidden !important; } #world-root { visibility: visible !important; }' });
     await p.waitForTimeout(+(process.env.WAIT || 6000));
