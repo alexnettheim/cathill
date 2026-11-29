@@ -1,0 +1,15 @@
+{
+  "id": "prospect-park",
+  "name": "Prospect Park",
+  "subtitle": "Park Drive loop from Grand Army Plaza",
+  "start": "Grand Army Plaza",
+  "finish": "Grand Army Plaza",
+  "loop": true,
+  "followRoads": { "prefer": ["East Drive", "West Drive"], "penalty": 12 },
+  "waypoints": [[-73.96898, 40.67104], [-73.97042, 40.67100], [-73.97398, 40.66408], [-73.97310, 40.65824], [-73.97179, 40.65475],
+    [-73.97147, 40.65229], [-73.96709, 40.65358], [-73.96354, 40.65879], [-73.96516, 40.66240], [-73.96873, 40.66745], [-73.96898, 40.67104]],
+  "corridorMargin": 500,
+  "profileSmoothM": 60,
+  "maxGrade": 0.09,
+  "minRadiusM": 12
+}

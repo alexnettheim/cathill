@@ -13,7 +13,7 @@ draws where you are and feeds the road's grade back to Auuki.
 ### Controls (world panel)
 | Control | What it does |
 |---|---|
-| **Route ▾** | Alpe d'Huez (14 km, 21 hairpins), Mont Ventoux from Bédoin (21.4 km), Stelvio from Prato (24.7 km, 48 hairpins). Switching mid-ride keeps your distance. |
+| **Route ▾** | Alpe d'Huez (14 km, 21 hairpins), Mont Ventoux from Bédoin (21.4 km), Stelvio from Prato (24.7 km, 47 hairpins), Palomar Mountain South Grade (18.4 km, +1,250 m), and two loops ridden counter-clockwise: Central Park (9.8 km, from Engineers' Gate) and Prospect Park (5.4 km, from Grand Army Plaza). Switching mid-ride keeps your distance; on a loop the HUD shows the lap and the distance to go. |
 | **Camera** | chase · side · high · rider (first person) |
 | **GPS in activity** | Writes the real road's coordinates into the saved activity (a *virtual ride* on a map in intervals.icu/Strava). Off by default. |
 | **Road feel** | Free rides only: the trainer simulates the grade (SIM). Workouts with power targets stay in ERG. |

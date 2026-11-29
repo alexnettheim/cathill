@@ -1,0 +1,12 @@
+{
+  "id": "palomar",
+  "name": "Palomar Mountain",
+  "subtitle": "South Grade · SR-76 at Rincon → S6 → Mother's Kitchen",
+  "start": "Rincon (SR-76 / S6)",
+  "finish": "Mother's Kitchen",
+  "profile": "bicycle",
+  "waypoints": [[-116.95332, 33.29056], [-116.90138, 33.29399], [-116.86521, 33.31386]],
+  "profileSmoothM": 80,
+  "maxGrade": 0.12,
+  "minRadiusM": 8
+}

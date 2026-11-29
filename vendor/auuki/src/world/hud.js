@@ -32,7 +32,8 @@ export function createHud({ hud, route, meta, settings, onSettings, routes = [],
         <div class="wh-attr"></div>`;
     const $ = sel => hud.querySelector(sel);
     $('.wh-route').textContent = meta.name;
-    $('.wh-sub').textContent = `${meta.subtitle || ''} · ${fmtKm(L)} km · ${route.hairpins.length} hairpins`;
+    $('.wh-sub').textContent = [meta.subtitle, `${fmtKm(L)} km${route.loop ? ' loop' : ''}`, route.hairpins.length ? `${route.hairpins.length} hairpins` : ''].filter(Boolean).join(' · ');
+    $('.wh-hp').parentElement.hidden = !route.hairpins.length;   // park loops have none
     $('.wh-attr').textContent = (meta.attribution || []).join(' · ');
     let camMode = clamp(settings.camera | 0, 0, CAMS.length - 1);
     const camBtn = $('.wh-cam'), gpsBtn = $('.wh-gps'), simBtn = $('.wh-sim'), diffBtn = $('.wh-diff');
@@ -68,7 +69,7 @@ export function createHud({ hud, route, meta, settings, onSettings, routes = [],
         gEl.parentElement.className = 'wh-grade ' + (g < 3 ? '' : g < 6 ? 'wh-steep-1' : g < 9 ? 'wh-steep-2' : g < 12 ? 'wh-steep-3' : 'wh-steep-4');
         $('.wh-elev').textContent = `${Math.round(route.elevationAt(s)).toLocaleString()} m`;
         $('.wh-togo').textContent = `${fmtKm(st.dir > 0 ? L - s : s)} km`;
-        $('.wh-togo-l').textContent = st.dir > 0 ? 'to the top' : 'to the valley';
+        $('.wh-togo-l').textContent = route.loop ? `to go · lap ${(st.lap || 0) + 1}` : st.dir > 0 ? 'to the top' : 'to the valley';
         let hp = '–'; for (let k = 0; k < route.hairpins.length; k++) if (route.hairpins[k] * STEP > s) { hp = `${route.hairpins.length - k}/${route.hairpins.length}`; break; }
         $('.wh-hp').textContent = st.dir > 0 ? hp : '–';
         // Road feel (SIM) is offered only in free rides: Auuki puts ERG back on for workout power steps.

@@ -27,6 +27,9 @@ const ROUTES = {
     'alpe-dhuez': new URL('./routes/alpe-dhuez.pack', import.meta.url),
     'mont-ventoux': new URL('./routes/mont-ventoux.pack', import.meta.url),
     'stelvio': new URL('./routes/stelvio.pack', import.meta.url),
+    'palomar': new URL('./routes/palomar.pack', import.meta.url),
+    'central-park': new URL('./routes/central-park.pack', import.meta.url),
+    'prospect-park': new URL('./routes/prospect-park.pack', import.meta.url),
 };
 export const ROUTE_IDS = Object.keys(ROUTES);
 

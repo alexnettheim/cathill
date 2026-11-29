@@ -67,33 +67,38 @@ export function createRoute(pack) {
     const { meta, data } = pack;
     const X = data.routeX, Z = data.routeZ, Y = data.routeY;
     const STEP = meta.route.step, N = meta.route.n, L = meta.route.length;
+    // A loop (meta.route.loop) is a closed circuit: sample N-1 runs on to sample 0 one STEP later,
+    // so L = N × STEP, every index wraps, and ridden distance goes round and round.
+    const LOOP = !!meta.route.loop;
+    const at = i => LOOP ? ((i % N) + N) % N : clamp(i, 0, N - 1);
     const TX = new Float32Array(N), TZ = new Float32Array(N), K = new Float32Array(N);
     for (let i = 0; i < N; i++) {
-        const a = Math.max(0, i - 1), b = Math.min(N - 1, i + 1);
+        const a = at(i - 1), b = at(i + 1);
         const dx = X[b] - X[a], dz = Z[b] - Z[a], l = Math.hypot(dx, dz) || 1;
         TX[i] = dx / l; TZ[i] = dz / l;
     }
     const heading = i => Math.atan2(TX[i], TZ[i]);
     const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
     for (let i = 0; i < N; i++) {
-        const a = Math.max(0, i - 3), b = Math.min(N - 1, i + 3);
-        K[i] = wrap(heading(b) - heading(a)) / (((b - a) * STEP) || 1); // signed curvature, 1/m
+        const a = LOOP ? i - 3 : Math.max(0, i - 3), b = LOOP ? i + 3 : Math.min(N - 1, i + 3);
+        K[i] = wrap(heading(at(b)) - heading(at(a))) / (((b - a) * STEP) || 1); // signed curvature, 1/m
     }
-    const sample = (arr, s) => {
-        const f = clamp(s / STEP, 0, N - 1), i = Math.floor(f), t = f - i;
-        return lerp(arr[i], arr[Math.min(N - 1, i + 1)], t);
-    };
+    const sample = LOOP
+        ? (arr, s) => { const f = (((s / STEP) % N) + N) % N, i = Math.floor(f), t = f - i; return lerp(arr[i % N], arr[(i + 1) % N], t); }
+        : (arr, s) => { const f = clamp(s / STEP, 0, N - 1), i = Math.floor(f), t = f - i; return lerp(arr[i], arr[Math.min(N - 1, i + 1)], t); };
     // Grade (fraction) in the direction of travel along increasing s, over ±8 m.
-    const grade = s => (sample(Y, Math.min(L, s + 8)) - sample(Y, Math.max(0, s - 8))) / (Math.min(L, s + 8) - Math.max(0, s - 8));
+    const grade = LOOP
+        ? s => (sample(Y, s + 8) - sample(Y, s - 8)) / 16
+        : s => (sample(Y, Math.min(L, s + 8)) - sample(Y, Math.max(0, s - 8))) / (Math.min(L, s + 8) - Math.max(0, s - 8));
 
-    // Hairpins: a signed turn of more than ~145° within ±50 m on a climb or descent (not junction
+    // Hairpins: a signed turn of more than ~132° within ±60 m on a climb or descent (not junction
     // turns in a flat valley), and not before meta.route.hairpinFrom metres (a pack may set it to
     // skip village junctions before the climb). Turning is summed (unwrapped), so a turn past 180° still counts and
     // its direction is stable. Same-direction detections closer than 150 m are one hairpin; opposite
     // ones are separate, because stacked switchbacks (the Stelvio's top) alternate left and right.
     const hairpins = [];
     {
-        const w = Math.round(50 / STEP), TURN = 2.5, from = Math.round((meta.route.hairpinFrom || 0) / STEP);
+        const w = Math.round(60 / STEP), TURN = 2.3, from = Math.round((meta.route.hairpinFrom || 0) / STEP);
         const steep = i => Math.abs(sample(Y, Math.min(L, i * STEP + 150)) - sample(Y, Math.max(0, i * STEP - 150))) / 300 > 0.04;
         const H = new Float64Array(N);
         for (let i = 1; i < N; i++) H[i] = H[i - 1] + wrap(heading(i) - heading(i - 1));
@@ -118,11 +123,14 @@ export function createRoute(pack) {
     const toLonLat = (x, z) => [meta.origin.lon + x / (k * R_EARTH * cosLat0), meta.origin.lat - z / (k * R_EARTH)];
 
     return {
-        meta, X, Z, Y, TX, TZ, K, STEP, N, L, hairpins, sample, grade, heading, toLonLat,
+        meta, X, Z, Y, TX, TZ, K, STEP, N, L, hairpins, sample, grade, heading, toLonLat, loop: LOOP,
         elevationAt: s => sample(Y, s),
-        // Map ridden distance onto the route: climb to the top, turn, descend, repeat.
+        // Map ridden distance onto the route: climb to the top, turn, descend, repeat. A loop just
+        // goes round: s wraps modulo L, always forwards, and lap counts completed circuits.
         position(distance, startOffset = 0) {
-            const d = Math.max(0, distance + startOffset), period = 2 * L;
+            const d = Math.max(0, distance + startOffset);
+            if (LOOP) return { s: d % L, dir: 1, lap: Math.floor(d / L) };
+            const period = 2 * L;
             const u = d % period, lap = Math.floor(d / period);
             return u <= L ? { s: u, dir: 1, lap } : { s: period - u, dir: -1, lap };
         },
