@@ -2,8 +2,11 @@
   "use strict";
 
   const STORAGE_KEY = "workout-finder:ride-now:v1";
+  // Optional 3D world route for the Ride page (an id like "alpe-dhuez"). Still payload version 1:
+  // readers that do not know the field ignore it, and the Ride page ignores ids it does not know.
+  const ROUTE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
-  function createPayload(workout, zwo, plan = null) {
+  function createPayload(workout, zwo, plan = null, options = {}) {
     if (!workout || workout.id === undefined || !workout.name || typeof zwo !== "string" || !zwo.includes("<workout_file>")) {
       throw new Error("This workout could not be prepared for the trainer.");
     }
@@ -25,11 +28,12 @@
       };
       payload.returnUrl = "../index.html";
     }
+    if (typeof options?.routeId === "string" && ROUTE_ID.test(options.routeId)) payload.routeId = options.routeId;
     return payload;
   }
 
-  function launch(workout, zwo, plan = null) {
-    const payload = createPayload(workout, zwo, plan);
+  function launch(workout, zwo, plan = null, options = {}) {
+    const payload = createPayload(workout, zwo, plan, options);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     global.location.assign(`ride/index.html?source=workout-finder&workout=${encodeURIComponent(payload.workoutId)}`);
   }

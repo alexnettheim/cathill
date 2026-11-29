@@ -1,0 +1,11 @@
+{
+  "id": "mont-ventoux",
+  "name": "Mont Ventoux",
+  "subtitle": "Bédoin → Chalet Reynard → summit · D974",
+  "start": "Bédoin",
+  "finish": "Mont Ventoux",
+  "profile": "bicycle",
+  "waypoints": [[5.1804, 44.1253], [5.2786, 44.1740]],
+  "profileSmoothM": 140,
+  "maxGrade": 0.12
+}

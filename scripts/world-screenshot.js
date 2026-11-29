@@ -1,5 +1,5 @@
 // Dev helper: screenshots of the 3D world on the built Ride page (serve dist first, default :4173).
-// usage: [BASE_URL=http://127.0.0.1:4173] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
+// usage: [BASE_URL=http://127.0.0.1:4173] [ROUTE=alpe-dhuez] [UI=1] [WAIT=6000] node scripts/world-screenshot.js <out_dir> "<distance_m>:<camera 0-3>:<name>" ...
 // Feeds trainer power so Auuki's watch starts, jumps Auuki's distance, hides the page UI unless UI=1.
 const { chromium } = require('playwright');
 (async () => {
@@ -8,7 +8,7 @@ const { chromium } = require('playwright');
   for (const spec of specs) {
     const [dist, cam, name] = spec.split(':');
     const ctx = await b.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
-    await ctx.addInitScript(c => localStorage.setItem('cathill-world:v1', JSON.stringify({ enabled: true, route: 'alpe-dhuez', camera: +c, gps: false })), cam);
+    await ctx.addInitScript(([c, route]) => localStorage.setItem('cathill-world:v1', JSON.stringify({ enabled: true, route, camera: +c, gps: false })), [cam, process.env.ROUTE || 'alpe-dhuez']);
     const p = await ctx.newPage();
     p.on('console', m => { const t = m.text(); if (/\[world\]|error|warn/i.test(t)) console.log('CONSOLE', t.slice(0, 400)); });
     p.on('pageerror', e => console.log('PAGEERR', e.stack));

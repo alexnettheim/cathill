@@ -11,19 +11,39 @@ const SEMICIRCLES = 2 ** 31 / 180;
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 
+// Version 2 packs are the same layout, gzip-wrapped, with height grids stored as row deltas
+// (section.filter "delta2d": each value minus its left neighbour, the first of a row minus the one
+// above), which makes real terrain compress ~4×.
+export const isGzip = buffer => { const b = new Uint8Array(buffer, 0, 2); return b[0] === 0x1f && b[1] === 0x8b; };
+
+// Browser loader: un-gzips a version 2 pack (DecompressionStream), passes version 1 through.
+export async function inflatePack(buffer) {
+    if (!isGzip(buffer)) return buffer;
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).arrayBuffer();
+}
+
 export function parsePack(buffer) {
+    if (isGzip(buffer)) throw new Error('Route pack is compressed: inflatePack() it first');
     const view = new DataView(buffer);
     const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4));
     if (magic !== 'CHRT') throw new Error('Not a CATHILL route pack');
     const jsonLength = view.getUint32(4, true);
     const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, jsonLength)));
-    if (meta.format !== 'cathill-route' || meta.version !== 1) throw new Error(`Unsupported route pack v${meta.version}`);
+    if (meta.format !== 'cathill-route' || (meta.version !== 1 && meta.version !== 2)) throw new Error(`Unsupported route pack v${meta.version}`);
     const base = 8 + Math.ceil(jsonLength / 4) * 4;
     const data = {};
     for (const [name, s] of Object.entries(meta.sections)) {
-        data[name] = new TYPES[s.type](buffer, base + s.offset, s.length);
+        const arr = new TYPES[s.type](buffer, base + s.offset, s.length);
+        data[name] = s.filter === 'delta2d' ? undelta2d(arr, s.nx) : arr;
     }
     return { meta, data };
+}
+
+function undelta2d(src, nx) {
+    const out = new Uint16Array(src.length);
+    for (let q = 0; q < src.length; q++) out[q] = (src[q] + (q % nx ? out[q - 1] : q >= nx ? out[q - nx] : 0)) & 0xffff;
+    return out;
 }
 
 // Decoded heightfield with bilinear sampling.
@@ -66,24 +86,31 @@ export function createRoute(pack) {
     // Grade (fraction) in the direction of travel along increasing s, over ±8 m.
     const grade = s => (sample(Y, Math.min(L, s + 8)) - sample(Y, Math.max(0, s - 8))) / (Math.min(L, s + 8) - Math.max(0, s - 8));
 
-    // Hairpins: heading change > 120° within ±30 m on a climb or descent (not junction turns in a
-    // flat valley); detections closer than 150 m are one hairpin.
+    // Hairpins: a signed turn of more than ~155° within ±40 m on a climb or descent (not junction
+    // turns in a flat valley). Turning is summed (unwrapped), so a turn past 180° still counts and
+    // its direction is stable. Same-direction detections closer than 150 m are one hairpin; opposite
+    // ones are separate, because stacked switchbacks (the Stelvio's top) alternate left and right.
     const hairpins = [];
     {
-        const w = Math.round(30 / STEP);
+        const w = Math.round(40 / STEP), TURN = 2.7;
         const steep = i => Math.abs(sample(Y, Math.min(L, i * STEP + 150)) - sample(Y, Math.max(0, i * STEP - 150))) / 300 > 0.04;
-        let inRun = false, best = -1, bestV = 0, lastV = 0;
+        const H = new Float64Array(N);
+        for (let i = 1; i < N; i++) H[i] = H[i - 1] + wrap(heading(i) - heading(i - 1));
+        const sign = [], value = [];
+        let run = 0, best = -1, bestV = 0;
+        const close = () => {
+            const k = hairpins.length - 1;
+            if (k >= 0 && sign[k] === run && (best - hairpins[k]) * STEP < 150) { if (bestV > value[k]) { hairpins[k] = best; value[k] = bestV; } }
+            else { hairpins.push(best); sign.push(run); value.push(bestV); }
+            run = 0;
+        };
         for (let i = w; i < N - w; i++) {
-            const d = Math.abs(wrap(heading(i + w) - heading(i - w)));
-            if (d > 2.1 && steep(i)) { if (!inRun) { inRun = true; bestV = 0; } if (d > bestV) { bestV = d; best = i; } }
-            else if (inRun) {
-                inRun = false;
-                const prev = hairpins[hairpins.length - 1];
-                if (prev !== undefined && (best - prev) * STEP < 150) { if (bestV > lastV) hairpins[hairpins.length - 1] = best; }
-                else hairpins.push(best);
-                lastV = bestV;
-            }
+            const t = H[i + w] - H[i - w], s = Math.sign(t), a = Math.abs(t);
+            const on = a > TURN && steep(i);
+            if (run && (!on || s !== run)) close();
+            if (on) { if (!run) { run = s; bestV = 0; } if (a > bestV) { bestV = a; best = i; } }
         }
+        if (run) close();
     }
 
     const cosLat0 = Math.cos(meta.origin.lat * Math.PI / 180), k = Math.PI / 180;
