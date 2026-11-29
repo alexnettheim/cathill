@@ -370,7 +370,7 @@ async function main() {
         const g = el.geometry, closed = g.length > 3 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
         if (t.building && closed) {
           const pts = toL(g).slice(0, -1);
-          buildings.push({ pts, h: buildingHeight(t), roof: t["roof:shape"] || (pts.length <= 6 && buildingHeight(t) < 16 ? "gabled" : "flat"), kind: t.building });
+          buildings.push({ pts, h: buildingHeight(t), roof: t["roof:shape"] || (pts.length <= 6 && buildingHeight(t) < 16 ? "gabled" : "flat"), kind: t.building, tags: t });
           continue;
         }
         if (t.highway && !t.area) {
@@ -384,7 +384,7 @@ async function main() {
       } else if (el.type === "relation" && el.members) {
         const c = classify(el.tags); if (c < 0 && !el.tags?.building) continue;
         const rings = joinRings(el.members.filter(m => m.type === "way" && m.geometry).map(m => toL(m.geometry)));
-        if (el.tags.building) { for (const r of rings.slice(0, 1)) buildings.push({ pts: r.slice(0, -1), h: buildingHeight(el.tags), roof: "flat", kind: el.tags.building }); continue; }
+        if (el.tags.building) { for (const r of rings.slice(0, 1)) buildings.push({ pts: r.slice(0, -1), h: buildingHeight(el.tags), roof: "flat", kind: el.tags.building, tags: el.tags }); continue; }
         if (rings.length) areas.push({ c, rings });
       } else if (el.type === "node") {
         const [x, z] = proj.toLocal(el.lon, el.lat);
@@ -416,7 +416,15 @@ async function main() {
   const inNear = (x, z) => x > near.x0 && z > near.z0 && x < near.x0 + (near.nx - 1) * NEAR_SP && z < near.z0 + (near.nz - 1) * NEAR_SP;
   const bOut = buildings.filter(b => b.pts.length >= 3 && b.pts.every(p => inNear(p[0], p[1]))).map(b => {
     const base = b.pts.reduce((m, p) => Math.min(m, sampleNear(p[0], p[1])), Infinity);
-    return { p: b.pts.flat().map(v => +v.toFixed(1)), y: +base.toFixed(2), h: +b.h.toFixed(1), r: b.roof === "flat" ? 0 : 1 };
+    const out = { p: b.pts.flat().map(v => +v.toFixed(1)), y: +base.toFixed(2), h: +b.h.toFixed(1), r: b.roof === "flat" ? 0 : 1 };
+    // optional extras for the renderer (absent = unknown): k building class, hs 1 = h is from a
+    // height/levels tag rather than a class guess, rs mapped roof:shape, lv building:levels
+    const t = b.tags || {};
+    if (b.kind && b.kind !== "yes") out.k = String(b.kind).slice(0, 16);
+    if (parseFloat(t.height) > 0 || parseFloat(t["building:levels"]) > 0) out.hs = 1;
+    if (parseFloat(t["building:levels"]) > 0) out.lv = Math.round(parseFloat(t["building:levels"]));
+    if (t["roof:shape"]) out.rs = String(t["roof:shape"]).slice(0, 16);
+    return out;
   });
 
   // 9. encode
