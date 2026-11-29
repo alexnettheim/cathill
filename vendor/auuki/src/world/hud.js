@@ -1,4 +1,5 @@
-// CATHILL World: heads-up display over the 3D view (climb panel, profile, camera and GPS buttons).
+// CATHILL World: heads-up display over the 3D view (climb panel, profile, camera, GPS, quality and
+// stats buttons, and the stats overlay).
 
 import { clamp } from './route.js';
 import { fmtKm } from './util.js';
@@ -20,7 +21,10 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
             <button type="button" class="wh-gps" aria-pressed="false" title="Write this road's GPS track into the saved activity">GPS in activity</button>
             <button type="button" class="wh-sim" aria-pressed="false" hidden title="Free ride: the trainer simulates the road grade (SIM mode)">Road feel</button>
             <button type="button" class="wh-diff" hidden title="How much of the road grade the trainer simulates">100 %</button>
+            <button type="button" class="wh-quality" title="Graphics quality. Auto steps down when the frame rate stays low and back up when there is headroom">Quality: Auto</button>
+            <button type="button" class="wh-stats-btn" aria-pressed="false" title="Show frame rate and render statistics">Stats</button>
         </div>
+        <pre class="wh-panel wh-stats" hidden aria-live="off"></pre>
         <div class="wh-attr"></div>`;
     const $ = sel => hud.querySelector(sel);
     $('.wh-route').textContent = meta.name;
@@ -74,8 +78,14 @@ export function createHud({ hud, route, meta, settings, onSettings }) {
             : !st.running ? 'Start the workout to ride the climb.' : '';
     }
 
+    const qualityBtn = $('.wh-quality'), statsBtn = $('.wh-stats-btn'), statsEl = $('.wh-stats');
     return {
         get camera() { return CAMS[camMode]; },
+        setQualityLabel(text) { qualityBtn.textContent = `Quality: ${text}`; },
+        onQualityClick(fn) { qualityBtn.addEventListener('click', fn); },
+        onStatsClick(fn) { statsBtn.addEventListener('click', fn); },
+        setStatsVisible(on) { statsBtn.setAttribute('aria-pressed', String(on)); statsEl.hidden = !on; },
+        setStats(text) { statsEl.textContent = text; },
         setGpsPressed(on) { gpsBtn.setAttribute('aria-pressed', String(on)); },
         onGpsClick(fn) { gpsBtn.addEventListener('click', fn); },
         onSimClick(fn) { simBtn.addEventListener('click', fn); },
