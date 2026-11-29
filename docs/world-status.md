@@ -66,3 +66,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 06:20 UTC — merged trees-off-buildings/roads, slimmer rider arms, grey bark, pointerup start in screenshot helper. e2e 10/10 (782k tris, 167 calls).
 - 06:23 UTC — check-in: tone/road polish and quality-levels agents running. (Earlier log times corrected to commit times.)
 - 06:35 UTC — merged quality levels + auto downgrade + stats overlay; 138 tests, e2e 10/10.
+- 06:46 UTC — merged tone/asphalt/side-road polish; sun raised to 50°. Bright summer look. Notes: slate roofs read near-black; small sawtooth on road shoulder at a bend.

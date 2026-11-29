@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { clamp, lerp } from './route.js';
 
 export const ROAD_HALF = 3.3;                 // m, half carriageway
-export const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 38), THREE.MathUtils.degToRad(215));
+export const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 50), THREE.MathUtils.degToRad(215));
 export const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 export const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 export const fmtKm = m => (m / 1000).toFixed(1);
