@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { parsePack, createRoute, heightGrid } from '../../src/world/route.js';
 import { createBridge } from '../../src/world/bridge.js';
 
@@ -10,7 +11,8 @@ if (typeof globalThis.CustomEvent === 'undefined') {
 }
 
 const packFile = path.join(__dirname, '../../src/world/routes/alpe-dhuez.pack');
-const buf = fs.readFileSync(packFile);
+const file = fs.readFileSync(packFile);
+const buf = file[0] === 0x1f && file[1] === 0x8b ? zlib.gunzipSync(file) : file;   // v2 packs are gzip
 const pack = parsePack(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
 const route = createRoute(pack);
 

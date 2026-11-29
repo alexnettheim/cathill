@@ -7,5 +7,6 @@
   "profile": "bicycle",
   "waypoints": [[5.1804, 44.1253], [5.2786, 44.1740]],
   "profileSmoothM": 140,
-  "maxGrade": 0.12
+  "maxGrade": 0.12,
+  "profileWobble": { "fromKm": 15, "lo": 0.008, "hi": 0.013, "longM": 700 }
 }
