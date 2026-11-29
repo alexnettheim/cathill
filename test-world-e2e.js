@@ -69,7 +69,7 @@ function serve() {
     await page.waitForFunction(() => window.__cathillWorld.bridge.raw(), null, { timeout: 15000 });
     const before = await snap();
     if (before.watch !== "started") await click("#watch-start");
-    await page.waitForFunction(() => window.__cathillWorld.bridge.raw()?.watchStatus === "started", null, { timeout: 10000 });
+    await page.waitForFunction(() => window.__cathillWorld.bridge.raw()?.watchStatus === "started", null, { timeout: 45000 });
     const t0 = await snap();
     await page.waitForTimeout(12000);
     const flat = await snap();

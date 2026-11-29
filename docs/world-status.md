@@ -49,6 +49,7 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - [x] BeamNG-style buildings: proper roofs (gabled/hipped from footprint), facade textures with
       windows, alpine chalet materials, LOD/merging per chunk
 - [ ] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
+- [ ] Trees avoid building footprints and side roads (vegetation.js)
 - [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
 - [x] SIM road feel: HUD "Road feel" (free rides only) + difficulty 50/75/100 %; bridge unit-tested (needs KICKR check)
 - [x] Real-hardware checklist: docs/world-hardware-test.md
@@ -60,3 +61,4 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - 04:45 UTC — launched parallel graphics agents in worktrees: terrain/road, buildings, vegetation/rider.
 - 05:22 UTC — usage limit paused all agents 04:55–05:20; resumed terrain/road, buildings and vegetation/rider agents in their worktrees.
 - 05:55 UTC — merged BeamNG-style buildings (roof types, shader windows/balconies, 121k tris total); tracked vendor/auuki/package-lock.json (fresh-clone build fix).
+- 06:35 UTC — merged trees (glb spruce/larch + 8-view impostors), verge plants, posed rider on drop-bar bike; e2e 10/10 (808k tris, 172 calls). Next: terrain/road/lighting merge (too dark now), trees off building footprints/side roads, rider arm shape.
