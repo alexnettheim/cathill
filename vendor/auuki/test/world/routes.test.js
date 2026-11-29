@@ -68,6 +68,20 @@ describe('route catalogue', () => {
         expect(jump).toBeLessThan(near.sp * 10);   // cliffs exist; a bad decode jumps by hundreds of metres
     });
 
+    test('centrelines are smooth: no kink tighter than a ~4 m radius between 2 m samples', () => {
+        // builder smoothing (minRadiusM 8); hairpins whose mapped legs are ~9 m apart stay near 4.5 m
+        for (const { id } of ROUTE_LIST) {
+            const { route } = load(id);
+            let kMax = 0;
+            for (let i = 1; i < route.N - 1; i++) {
+                const ax = route.X[i] - route.X[i - 1], az = route.Z[i] - route.Z[i - 1], bx = route.X[i + 1] - route.X[i], bz = route.Z[i + 1] - route.Z[i];
+                const turn = Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz));
+                kMax = Math.max(kMax, turn / ((Math.hypot(ax, az) + Math.hypot(bx, bz)) / 2));
+            }
+            expect(1 / kMax).toBeGreaterThan(4);
+        }
+    });
+
     test('route ids are validated', () => {
         expect(isRouteId('stelvio')).toBe(true);
         expect(isRouteId('nope')).toBe(false);
@@ -119,6 +133,14 @@ describe('Mont Ventoux from Bédoin', () => {
         expect(coverShare(pack, route, LC.forest, 7000, 14000)).toBeGreaterThan(0.6);
     });
 
+    test('the top above Chalet Reynard is a steady climb, not a 0 % / 13 % staircase', () => {
+        for (let s = 15500; s + 200 <= route.L - 300; s += 100) {
+            const g = (route.elevationAt(s + 200) - route.elevationAt(s)) / 2;
+            expect(g).toBeGreaterThan(3.5);
+            expect(g).toBeLessThan(12.5);
+        }
+    });
+
     test('few hairpins (the Bédoin side is a forest climb, not a switchback ladder)', () => {
         expect(route.hairpins.length).toBeLessThanOrEqual(8);
     });
@@ -146,6 +168,7 @@ describe('Passo dello Stelvio from Prato', () => {
     test('48 numbered hairpins, densest in the upper half', () => {
         expect(route.hairpins.length).toBeGreaterThanOrEqual(44);
         expect(route.hairpins.length).toBeLessThanOrEqual(52);
+        expect(route.hairpins[0] * route.STEP).toBeGreaterThan(5000);   // no village junctions in Prato
         const upper = route.hairpins.filter(i => i * route.STEP > route.L / 2).length;
         expect(upper).toBeGreaterThan(route.hairpins.length * 0.6);
     });

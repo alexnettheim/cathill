@@ -156,8 +156,116 @@ function resample(P, step) {
   return { X, Z, n, length: (n - 1) * step };
 }
 
+// Per-sample curvature (1/m) from the turn at each interior point of an evenly spaced polyline.
+function curvatures(X, Z) {
+  const n = X.length, k = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const ax = X[i] - X[i - 1], az = Z[i] - Z[i - 1], bx = X[i + 1] - X[i], bz = Z[i + 1] - Z[i];
+    const la = Math.hypot(ax, az) || 1e-9, lb = Math.hypot(bx, bz) || 1e-9;
+    k[i] = Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz)) / ((la + lb) / 2);
+  }
+  return k;
+}
+
+// OSM nodes are a few metres apart, and the spline through them kinks (up to ~30° between 2 m
+// samples, a ~2 m radius) where nodes bunch up; hairpin apexes are often a single sharp node. That
+// folds the road mesh and jerks the rider. The fix smooths the road's heading as a function of
+// distance, with a Gaussian whose width follows the local curvature (zero on ordinary road, up to
+// `sigMax` in hairpins), then rebuilds the line from the smoothed headings. Spreading a turn's
+// heading change evenly rounds a hairpin towards a circular arc (unlike moving points towards
+// their neighbours, which keeps a pointed tip). Inside each smoothed stretch the rebuilt line is
+// pinned back to the mapped road at both ends, so nothing drifts. A few passes, then resample.
+// Where a hairpin's mapped legs are only w apart, its radius cannot exceed about w / 2.
+function smoothCentreline(R, step, minR, maxDev) {
+  const n = R.n, X0 = Float64Array.from(R.X), Z0 = Float64Array.from(R.Z);
+  let X = Float64Array.from(R.X), Z = Float64Array.from(R.Z);
+  const kMax = 1 / minR, before = Math.max(...curvatures(X, Z));
+  const sigMax = (minR * 1.3) / step;    // samples: spreads a 180° kink to about radius minR
+  let it = 0;
+  for (; it < 6; it++) {
+    const kr = curvatures(X, Z);
+    if (Math.max(...kr) <= kMax * 1.02) break;
+    const m = n - 1, H = new Float64Array(m), D = new Float64Array(m);
+    for (let i = 0; i < m; i++) { H[i] = Math.atan2(Z[i + 1] - Z[i], X[i + 1] - X[i]); D[i] = Math.hypot(X[i + 1] - X[i], Z[i + 1] - Z[i]); }
+    for (let i = 1; i < m; i++) H[i] = H[i - 1] + Math.atan2(Math.sin(H[i] - H[i - 1]), Math.cos(H[i] - H[i - 1]));
+    // width per segment from the strongest curvature within ±12 m, then eased along the road
+    const r12 = Math.round(12 / step), sig = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      let k = 0; for (let j = Math.max(0, i - r12); j <= Math.min(n - 1, i + 1 + r12); j++) k = Math.max(k, kr[j]);
+      sig[i] = clamp((k / kMax - 0.8) / 1.5, 0, 1) * sigMax;
+    }
+    // rebuild each smoothed stretch [a, b] (points) from its first point, pin its far end to the
+    // mapped road, and narrow the smoothing there if the result strays more than maxDev
+    const nx = Float64Array.from(X), nz = Float64Array.from(Z);
+    for (let i = 0; i < m; i++) {
+      if (sig[i] < 0.3) continue;
+      let j = i; while (j < m - 1 && sig[j + 1] >= 0.3) j++;
+      const a = i, b = j + 1;   // points a..b
+      let best = null;
+      for (const f of [1, 0.7, 0.5, 0.35, 0.25, 0]) {
+        if (!f && best && best.worst <= maxDev * 2 && best.k <= kMax * 2.5) {   // a hairpin that nearly fits: take the closest
+          for (let q = a + 1; q < b; q++) { nx[q] = best.tx[q - a - 1]; nz[q] = best.tz[q - a - 1]; }
+          break;
+        }
+        if (!f && process.env.DEBUG_RADIUS) log("corner-cut", (a * step / 1000).toFixed(2), "best", best && best.worst.toFixed(1), best && (1 / best.k).toFixed(1));
+        if (!f) {
+          // nothing fits: an acute junction turn (a V, not a hairpin). Cut its corner instead, as
+          // traffic does: relax the sharp points towards their neighbours, up to 3 × maxDev.
+          const cx = Array.from(X.subarray(a, b + 1)), cz = Array.from(Z.subarray(a, b + 1));
+          for (let pass = 0; pass < 300; pass++) {
+            const kk = curvatures(Float64Array.from(cx), Float64Array.from(cz)); let any = false;
+            for (let q = 1; q < cx.length - 1; q++) {
+              if (kk[q] <= kMax) continue;
+              const tx = cx[q] + 0.4 * ((cx[q - 1] + cx[q + 1]) / 2 - cx[q]), tz = cz[q] + 0.4 * ((cz[q - 1] + cz[q + 1]) / 2 - cz[q]);
+              if (Math.hypot(tx - X0[a + q], tz - Z0[a + q]) > maxDev * 3) continue;
+              cx[q] = tx; cz[q] = tz; any = true;
+            }
+            if (!any) break;
+          }
+          for (let q = a + 1; q < b; q++) { nx[q] = cx[q - a]; nz[q] = cz[q - a]; }
+          break;
+        }
+        const px = [X[a]], pz = [Z[a]], cum = [0];
+        for (let q = a; q < b; q++) {
+          const sg = sig[q] * f; let h = H[q];
+          if (sg >= 0.3) { const rr = Math.ceil(sg * 3); let sh = 0, sw = 0; for (let k = -rr; k <= rr; k++) { const jj = clamp(q + k, 0, m - 1), w = Math.exp(-k * k / (2 * sg * sg)); sh += H[jj] * w; sw += w; } h = sh / sw; }
+          px.push(px[px.length - 1] + D[q] * Math.cos(h)); pz.push(pz[pz.length - 1] + D[q] * Math.sin(h)); cum.push(cum[cum.length - 1] + D[q]);
+        }
+        const L = cum[cum.length - 1] || 1, ex = px[px.length - 1] - X[b], ez = pz[pz.length - 1] - Z[b];
+        let worst = 0; const tx = [], tz = [];
+        for (let q = a + 1; q < b; q++) { const t = cum[q - a] / L; tx.push(px[q - a] - ex * t); tz.push(pz[q - a] - ez * t); worst = Math.max(worst, Math.hypot(tx[tx.length - 1] - X0[q], tz[tz.length - 1] - Z0[q])); }
+        if (worst <= maxDev) { for (let q = a + 1; q < b; q++) { nx[q] = tx[q - a - 1]; nz[q] = tz[q - a - 1]; } break; }
+        if (!best || worst < best.worst) {
+          const k = Math.max(...curvatures(Float64Array.from([X[a], ...tx, X[b]]), Float64Array.from([Z[a], ...tz, Z[b]])));
+          best = { worst, tx, tz, k };
+        }
+      }
+      i = j;
+    }
+    X = nx; Z = nz;
+  }
+  let dev = 0, devAt = 0; for (let i = 0; i < n; i++) { const d = Math.hypot(X[i] - X0[i], Z[i] - Z0[i]); if (d > dev) { dev = d; devAt = i; } }
+  if (process.env.DEBUG_RADIUS) { const big = []; for (let i = 0; i < n; i += 5) { const d = Math.hypot(X[i] - X0[i], Z[i] - Z0[i]); if (d > maxDev) big.push(`${(i * step / 1000).toFixed(2)}:${d.toFixed(1)}`); } log("shift>", maxDev, big.join(" ")); }
+  const out = resample(Array.from(X, (x, i) => [x, Z[i]]), step);
+  const after = curvatures(out.X, out.Z);
+  let tight = 0; for (const v of after) if (v > kMax * 1.05) tight++;
+  if (process.env.DEBUG_RADIUS) { const at = []; after.forEach((v, i) => { if (v > kMax * 1.05) at.push(`${(i * step / 1000).toFixed(3)}:${(1 / v).toFixed(1)}`); }); log("tight", at.join(" ")); }
+  return { R: out, before, after: Math.max(...after), iterations: it, tight, dev };
+}
+
 function dedupe(P) { // drop consecutive duplicates in local metres (OSRM repeats waypoint nodes)
-  return P.filter((p, i) => !i || Math.hypot(p[0] - P[i - 1][0], p[1] - P[i - 1][1]) > 0.05);
+  const Q = P.filter((p, i) => !i || Math.hypot(p[0] - P[i - 1][0], p[1] - P[i - 1][1]) > 0.05);
+  // and short out-and-back spikes (a node where the path reverses by > 165° next to a short
+  // segment): way joins and snapped waypoints, not roads
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let i = 1; i < Q.length - 1; i++) {
+      const ax = Q[i][0] - Q[i - 1][0], az = Q[i][1] - Q[i - 1][1], bx = Q[i + 1][0] - Q[i][0], bz = Q[i + 1][1] - Q[i][1];
+      const turn = Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz));
+      if (turn > 2.88 && Math.min(Math.hypot(ax, az), Math.hypot(bx, bz)) < 12) { Q.splice(i, 1); changed = true; break; }
+    }
+  }
+  return Q;
 }
 
 // ───────────── OSM features ─────────────
@@ -257,8 +365,11 @@ async function main() {
   // 1. route → local metres → smooth 2 m centreline
   const ll = await loadRoute(cfg, path.dirname(cfgPath));
   const proj = makeProjection(ll[0][0], ll[0][1]);
-  const R = resample(dedupe(ll.map(p => proj.toLocal(p[0], p[1]))), STEP);
-  log(`route ${cfg.id}: ${ll.length} nodes, ${(R.length / 1000).toFixed(2)} km`);
+  const R0 = resample(dedupe(ll.map(p => proj.toLocal(p[0], p[1]))), STEP);
+  const sm = smoothCentreline(R0, STEP, cfg.minRadiusM || 8, cfg.maxCentreShiftM || 6);
+  const R = sm.R;
+  log(`route ${cfg.id}: ${ll.length} nodes, ${(R.length / 1000).toFixed(2)} km; centreline min radius ${(1 / sm.before).toFixed(1)} → ${(1 / sm.after).toFixed(1)} m `
+    + `(${sm.iterations} relax steps, max shift ${sm.dev.toFixed(1)} m, ${sm.tight} samples still tighter than ${cfg.minRadiusM || 8} m)`);
 
   let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
   for (let i = 0; i < R.n; i++) { bx0 = Math.min(bx0, R.X[i]); bx1 = Math.max(bx1, R.X[i]); bz0 = Math.min(bz0, R.Z[i]); bz1 = Math.max(bz1, R.Z[i]); }
@@ -321,6 +432,27 @@ async function main() {
   // DEM pixels straddle the road where it is cut across a slope, so the raw profile is noisy. Smooth
   // it, then limit grade (real paved climbs rarely exceed ~15 % over 20 m) while keeping total gain.
   let Ys = gauss(Y, (cfg.profileSmoothM || 70) / STEP);
+  // Where the road is cut into a slope or bends a lot, the DEM alternates between the hillside and
+  // the drop, so the smoothed grade can still flip (e.g. 3 % / 12 % every few hundred metres at the
+  // top of the Ventoux, a steady ~8 % road). Opt-in per route ("profileWobble"): measure how much
+  // the 100 m grade wobbles around its own ~600 m trend, and only where it wobbles more than
+  // `lo`…`hi` blend in a much longer smoothing. Steady ramps (a 9–11 % forest) keep their shape.
+  // Off by default: on hairpin ladders (Alpe d'Huez) the flatter bends are real. `fromKm`/`toKm`
+  // keep it to the stretch where the DEM is known to be noisy.
+  if (cfg.profileWobble) {
+    const { lo = 0.018, hi = 0.028, longM = 500, fromKm = 0, toKm = Infinity } = cfg.profileWobble;   // optional km range
+    // odd (point-reflected) padding keeps the long smoothing from sagging the summit at the end
+    const pad = Math.ceil(longM / STEP * 3), ext = new Float32Array(R.n + 2 * pad);
+    for (let i = 0; i < ext.length; i++) { const k = i - pad; ext[i] = k < 0 ? 2 * Ys[0] - Ys[Math.min(R.n - 1, -k)] : k >= R.n ? 2 * Ys[R.n - 1] - Ys[Math.max(0, 2 * (R.n - 1) - k)] : Ys[k]; }
+    const Yl = gauss(ext, longM / STEP).subarray(pad, pad + R.n), h = Math.round(50 / STEP);
+    const g = Float32Array.from(Ys, (_, i) => (Ys[Math.min(R.n - 1, i + h)] - Ys[Math.max(0, i - h)]) / (2 * h * STEP));
+    const gm = gauss(g, 150 / STEP), wob = gauss(Float32Array.from(g, (v, i) => (v - gm[i]) ** 2), 150 / STEP).map(Math.sqrt);
+    const wt = gauss(Float32Array.from(wob, (v, i) => i * STEP >= fromKm * 1000 && i * STEP <= toKm * 1000 ? sstep(lo, hi, v) : 0), 150 / STEP);
+    let share = 0;
+    for (let i = 0; i < R.n; i++) { Ys[i] = lerp(Ys[i], Yl[i], wt[i]); share += wt[i]; }
+    log(`profile: long smoothing (${longM} m) over ${(share / R.n * 100).toFixed(0)} % of the road; wobble per km `
+      + Array.from({ length: Math.ceil(R.n * STEP / 1000) }, (_, k) => (wob[Math.min(R.n - 1, Math.round((k * 1000 + 500) / STEP))] * 100).toFixed(1)).join(" "));
+  }
   const maxGrade = cfg.maxGrade || 0.13, win = Math.round(10 / STEP);
   for (let pass = 0; pass < 200; pass++) {
     let changed = false;
@@ -455,7 +587,8 @@ async function main() {
   const meta = {
     format: "cathill-route", version: compress ? 2 : 1, id: cfg.id, name: cfg.name, subtitle: cfg.subtitle || "",
     origin: { lon: proj.lon0, lat: proj.lat0 }, axes: "x=east z=south y=up, metres",
-    route: { step: STEP, n: R.n, length: R.length, start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" } },
+    route: { step: STEP, n: R.n, length: R.length, start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" },
+      ...(cfg.hairpinMinKm ? { hairpinFrom: cfg.hairpinMinKm * 1000 } : {}) },
     near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
     far: { x0: far.x0, z0: far.z0, sp: FAR_SP, nx: far.nx, nz: far.nz },
     height: { base: qBase, scale: qScale },

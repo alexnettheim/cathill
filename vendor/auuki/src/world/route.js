@@ -86,13 +86,14 @@ export function createRoute(pack) {
     // Grade (fraction) in the direction of travel along increasing s, over ±8 m.
     const grade = s => (sample(Y, Math.min(L, s + 8)) - sample(Y, Math.max(0, s - 8))) / (Math.min(L, s + 8) - Math.max(0, s - 8));
 
-    // Hairpins: a signed turn of more than ~155° within ±40 m on a climb or descent (not junction
-    // turns in a flat valley). Turning is summed (unwrapped), so a turn past 180° still counts and
+    // Hairpins: a signed turn of more than ~145° within ±50 m on a climb or descent (not junction
+    // turns in a flat valley), and not before meta.route.hairpinFrom metres (a pack may set it to
+    // skip village junctions before the climb). Turning is summed (unwrapped), so a turn past 180° still counts and
     // its direction is stable. Same-direction detections closer than 150 m are one hairpin; opposite
     // ones are separate, because stacked switchbacks (the Stelvio's top) alternate left and right.
     const hairpins = [];
     {
-        const w = Math.round(40 / STEP), TURN = 2.7;
+        const w = Math.round(50 / STEP), TURN = 2.5, from = Math.round((meta.route.hairpinFrom || 0) / STEP);
         const steep = i => Math.abs(sample(Y, Math.min(L, i * STEP + 150)) - sample(Y, Math.max(0, i * STEP - 150))) / 300 > 0.04;
         const H = new Float64Array(N);
         for (let i = 1; i < N; i++) H[i] = H[i - 1] + wrap(heading(i) - heading(i - 1));
@@ -104,7 +105,7 @@ export function createRoute(pack) {
             else { hairpins.push(best); sign.push(run); value.push(bestV); }
             run = 0;
         };
-        for (let i = w; i < N - w; i++) {
+        for (let i = Math.max(w, from); i < N - w; i++) {
             const t = H[i + w] - H[i - w], s = Math.sign(t), a = Math.abs(t);
             const on = a > TURN && steep(i);
             if (run && (!on || s !== run)) close();
