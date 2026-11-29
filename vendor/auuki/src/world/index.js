@@ -14,6 +14,14 @@ function saveSettings(s) {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (_) { /* private mode */ }
 }
 
+// Auuki broadcasts its whole state with every db:* event. Remember the latest from app start, so
+// the world (loaded later, on demand) has Auuki's state at once instead of waiting for a change.
+let latestDb = null;
+for (const name of ['db:power', 'db:cadence', 'db:heartRate', 'db:distance', 'db:watchStatus', 'db:workout',
+    'db:mode', 'db:sources', 'db:ftp', 'db:weight', 'db:page', 'db:elapsed', 'db:powerTarget']) {
+    window.addEventListener(name, e => { latestDb = e.detail?.data ?? latestDb; });
+}
+
 function init() {
     const settings = loadSettings();
     const params = new URLSearchParams(location.search);
@@ -44,7 +52,7 @@ function init() {
         if (on && !world) {
             root.innerHTML = '<div id="world-loading">Building the climb…</div>';
             loading ??= import('./world.js').then(m => m.mountWorld({
-                root, hud, settings,
+                root, hud, settings, initialDb: () => latestDb,
                 onSettings: patch => { Object.assign(settings, patch); saveSettings(settings); },
                 devSim: params.has('world-sim'),
             }));

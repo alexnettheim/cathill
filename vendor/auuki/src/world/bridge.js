@@ -18,9 +18,9 @@ const DB_EVENTS = [
     'db:intervalIndex', 'db:lapTime', 'db:workout', 'db:weight', 'db:ftp',
 ];
 
-export function createBridge({ win = globalThis.window, route, startOffset = 0, gps = false, simDifficulty = 1, now = () => performance.now() } = {}) {
-    let db = null;
-    let lastDistance = 0, lastDistanceAt = 0, displayDistance = 0, lastFrameAt = 0, measuredSpeed = 0;
+export function createBridge({ win = globalThis.window, route, startOffset = 0, gps = false, simDifficulty = 1, initialDb = null, now = () => performance.now() } = {}) {
+    let db = initialDb;
+    let lastDistance = db?.distance ?? 0, lastDistanceAt = 0, displayDistance = db?.distance ?? 0, lastFrameAt = 0, measuredSpeed = 0;
     let lastGrade = null, lastGradeAt = -Infinity, lastGpsAt = -Infinity;
     let enabled = true;
     const stats = { gradesSent: 0, gpsSent: 0, events: 0 };

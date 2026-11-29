@@ -187,3 +187,13 @@ describe('SIM mode (free ride road feel)', () => {
         bridge.destroy();
     });
 });
+
+test('bridge starts from Auuki state captured before the world loaded', () => {
+    const a = fakeAuuki();
+    a.db.distance = 1234; a.db.watchStatus = 'paused';
+    const bridge = createBridge({ win: a.win, route, initialDb: a.db, now: () => 0 });
+    const f = bridge.frame();
+    expect(f.connected).toBe(true);
+    expect(f.distance).toBe(1234);
+    bridge.destroy();
+});

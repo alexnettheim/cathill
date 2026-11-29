@@ -40,6 +40,9 @@ function serve() {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const results = [];
+  // Software WebGL can drop below 1 fps with the full scene, which starves Playwright's
+  // "stable element" wait; dispatch clicks directly instead.
+  const click = sel => page.evaluate(s => document.querySelector(s).click(), sel);
   const check = (name, fn) => { try { fn(); results.push(["ok", name]); } catch (e) { results.push(["FAIL", `${name}: ${e.message}`]); } };
 
   try {
@@ -63,8 +66,9 @@ function serve() {
       };
     });
 
+    await page.waitForFunction(() => window.__cathillWorld.bridge.raw(), null, { timeout: 15000 });
     const before = await snap();
-    await page.click("#watch-start");
+    if (before.watch !== "started") await click("#watch-start");
     await page.waitForFunction(() => window.__cathillWorld.bridge.raw()?.watchStatus === "started", null, { timeout: 10000 });
     const t0 = await snap();
     await page.waitForTimeout(12000);
@@ -105,16 +109,16 @@ function serve() {
     });
 
     // GPS track option: positions on the real road, as FIT semicircles
-    await page.click("#world-hud .wh-gps");
+    await click("#world-hud .wh-gps");
     await page.waitForTimeout(2500);
     const gps = await snap();
     check("Optional GPS writes real coordinates for the activity", () => {
       const lat = gps.lat / 2 ** 31 * 180, lon = gps.lon / 2 ** 31 * 180;
       assert(Math.abs(lat - 45.07) < 0.04 && Math.abs(lon - 6.05) < 0.04, `lat ${lat} lon ${lon}`);
     });
-    await page.click("#world-hud .wh-gps");
+    await click("#world-hud .wh-gps");
 
-    await page.click("#world-toggle");
+    await click("#world-toggle");
     await page.waitForTimeout(500);
     const off = await snap();
     check("Turning the world off puts Auuki back on a flat road", () => assert.strictEqual(off.slope, 0));

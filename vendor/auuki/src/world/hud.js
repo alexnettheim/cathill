@@ -1,0 +1,76 @@
+// CATHILL World: heads-up display over the 3D view (climb panel, profile, camera and GPS buttons).
+
+import { clamp } from './route.js';
+import { fmtKm } from './util.js';
+
+export const CAMS = ['chase', 'side', 'high', 'rider'];
+
+export function createHud({ hud, route, meta, settings, onSettings }) {
+    const { Y, STEP, N, L } = route;
+    hud.innerHTML = `
+        <div class="wh-panel wh-climb">
+            <div class="wh-route"></div><div class="wh-sub"></div>
+            <div class="wh-grade"><span>0.0</span><small>%</small></div>
+            <div class="wh-row"><div><b class="wh-elev">–</b>altitude</div><div><b class="wh-togo">–</b><span class="wh-togo-l">to the top</span></div><div><b class="wh-hp">–</b>hairpin</div></div>
+            <div class="wh-note" role="status"></div>
+        </div>
+        <div class="wh-panel wh-profile"><canvas aria-label="Climb profile"></canvas></div>
+        <div class="wh-panel wh-tools">
+            <button type="button" class="wh-cam">Camera: chase</button>
+            <button type="button" class="wh-gps" aria-pressed="false" title="Write this road's GPS track into the saved activity">GPS in activity</button>
+        </div>
+        <div class="wh-attr"></div>`;
+    const $ = sel => hud.querySelector(sel);
+    $('.wh-route').textContent = meta.name;
+    $('.wh-sub').textContent = `${meta.subtitle || ''} · ${fmtKm(L)} km · ${route.hairpins.length} hairpins`;
+    $('.wh-attr').textContent = (meta.attribution || []).join(' · ');
+    let camMode = clamp(settings.camera | 0, 0, CAMS.length - 1);
+    const camBtn = $('.wh-cam'), gpsBtn = $('.wh-gps');
+    camBtn.textContent = `Camera: ${CAMS[camMode]}`;
+    camBtn.addEventListener('click', () => { camMode = (camMode + 1) % CAMS.length; camBtn.textContent = `Camera: ${CAMS[camMode]}`; onSettings({ camera: camMode }); });
+
+    // The filled profile is cached in an offscreen canvas; only the position dot is redrawn.
+    const profileCanvas = $('.wh-profile canvas');
+    let profileBase = null;
+    function drawProfile(s) {
+        const dpr = Math.min(devicePixelRatio || 1, 2), r = profileCanvas.getBoundingClientRect();
+        const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
+        if (profileCanvas.width !== W || profileCanvas.height !== H) { profileCanvas.width = W; profileCanvas.height = H; profileBase = null; }
+        let lo = Infinity, hi = -Infinity; for (let i = 0; i < N; i += 10) { lo = Math.min(lo, Y[i]); hi = Math.max(hi, Y[i]); }
+        lo -= 20; hi += 40;
+        const yOf = y => H - (y - lo) / (hi - lo) * H * 0.92;
+        if (!profileBase) {
+            profileBase = document.createElement('canvas'); profileBase.width = W; profileBase.height = H;
+            const b = profileBase.getContext('2d'), grd = b.createLinearGradient(0, 0, 0, H);
+            grd.addColorStop(0, 'rgba(255,106,43,.8)'); grd.addColorStop(1, 'rgba(255,106,43,.08)');
+            b.beginPath(); b.moveTo(0, H); for (let x = 0; x <= W; x++) b.lineTo(x, yOf(route.elevationAt(x / W * L))); b.lineTo(W, H); b.closePath(); b.fillStyle = grd; b.fill();
+            b.fillStyle = 'rgba(255,255,255,.55)'; for (const i of route.hairpins) { const x = i * STEP / L * W; b.fillRect(x, yOf(Y[i]) - 6 * dpr, dpr, 4 * dpr); }
+        }
+        const g = profileCanvas.getContext('2d'); g.clearRect(0, 0, W, H); g.drawImage(profileBase, 0, 0);
+        const x = s / L * W, y = yOf(route.elevationAt(s));
+        g.fillStyle = '#fff'; g.beginPath(); g.arc(x, y, 4.5 * dpr, 0, 7); g.fill(); g.strokeStyle = '#ff6a2b'; g.lineWidth = 2 * dpr; g.stroke();
+    }
+
+    // Text readouts from a bridge frame state `st` at route distance `s`.
+    function update(st, s) {
+        const gEl = $('.wh-grade span'), g = st.grade;
+        gEl.textContent = (Math.abs(g) < 0.05 ? 0 : g).toFixed(1);
+        gEl.parentElement.className = 'wh-grade ' + (g < 3 ? '' : g < 6 ? 'wh-steep-1' : g < 9 ? 'wh-steep-2' : g < 12 ? 'wh-steep-3' : 'wh-steep-4');
+        $('.wh-elev').textContent = `${Math.round(route.elevationAt(s)).toLocaleString()} m`;
+        $('.wh-togo').textContent = `${fmtKm(st.dir > 0 ? L - s : s)} km`;
+        $('.wh-togo-l').textContent = st.dir > 0 ? 'to the top' : 'to the valley';
+        let hp = '–'; for (let k = 0; k < route.hairpins.length; k++) if (route.hairpins[k] * STEP > s) { hp = `${route.hairpins.length - k}/${route.hairpins.length}`; break; }
+        $('.wh-hp').textContent = st.dir > 0 ? hp : '–';
+        $('.wh-note').textContent = !st.connected ? 'Waiting for the Ride page…'
+            : st.speedSource !== 'power' ? 'Virtual speed is set to trainer speed: the climb will not slow you down. Set it to power in Settings.'
+            : st.workoutOwnsGrade ? 'This workout step sets its own grade.'
+            : !st.running ? 'Start the workout to ride the climb.' : '';
+    }
+
+    return {
+        get camera() { return CAMS[camMode]; },
+        setGpsPressed(on) { gpsBtn.setAttribute('aria-pressed', String(on)); },
+        onGpsClick(fn) { gpsBtn.addEventListener('click', fn); },
+        update, drawProfile,
+    };
+}
