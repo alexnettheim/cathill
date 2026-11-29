@@ -55,6 +55,32 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
 - [x] Real-hardware checklist: docs/world-hardware-test.md
 - [ ] Real-hardware checklist for the owner (KICKR Core ERG workout, then SIM free ride)
 
+## GPU cost per level (fragment shaders, estimated per covered pixel)
+Fetches = texture lookups; ALU = rough arithmetic instruction count. Only ground and sky fill most of
+the screen; the rest is partial. Quality switches recompile the affected programs once (defines),
+never per frame. Hooks: terrain/road/overlays/sky register on `ctx.onQuality`; buildings swap to a
+Lambert twin on Low through `buildings.setQuality`.
+
+| Shader (coverage) | High | Medium | Low |
+|---|---|---|---|
+| Terrain (40–70 %) | 5 fetches typical (2 landcover, 1 noise, 1 near + 1 far albedo), +1 second layer at class borders, +1 normal ≤ 120 m; steep rock +2 (+2 normal); road walls +2 (+2 normal); water +2. ~200 ALU | same, normals ≤ 80 m | 5 fetches, one layer only, normals ≤ 50 m, rock 1 top-down, walls ≤ 15 m without normals, flat water (0 extra). ~150 ALU |
+| Road + side roads (5–25 %) | 2 albedo + 2 normal (anti-repeat pair), derivative tangent frame, paint ~60 ALU | same | 1 albedo, no normal map |
+| Sky + clouds (10–40 %) | scattering ~120 ALU + 4+2 noise octaves (≈ 25 hashes); only pixels not covered by geometry (drawn last at the far plane) | 3+1 octaves | 3+0 octaves |
+| Fog / height haze (all) | ~25 ALU, no fetches | same | same |
+| Horizon ring (0–15 %) | Lambert, vertex colours, 0 fetches | same | same |
+| Water ribbons (< 2 %) | 2 noise fetches, Fresnel + glint | same | 0 fetches, Fresnel only |
+| Buildings (0–50 % in towns) | Standard (GGX), 3 array fetches + derivative TBN, procedural windows ≤ 2500 m | windows ≤ 1000 m | Lambert twin, 2 fetches, no normal map, windows ≤ 450 m |
+| Vegetation (not reviewed in detail, rider agent) | Lambert, 1–2 fetches, alpha-tested impostors (overdraw) | fewer trees / shorter ranges (quality.js) | fewest |
+
+Savings made in this pass (2026-11-29): the sky dome now renders after all opaque geometry
+(renderOrder 10, z = w), so the scattering + cloud noise no longer runs under terrain; cloud noise
+from 5+5 to 4+2 octaves on High (visually identical), 3+1 / 3+0 below; terrain normal maps end at
+120 m on High (was 160); Low drops the road's anti-repeat second sample and normal maps, river and
+lake ripples, wall normals and walls beyond 15 m, and lights buildings with Lambert.
+Watch: Ventoux summit on High measured 1.27–1.33 M triangles and 367–409 draw calls in this
+environment (before and after this pass), above the shared 350-call / 1.2 M budget — mostly
+vegetation and buildings; worth a look by their owners.
+
 ## Log
 - 2026-11-29 03:20 UTC — world integrated, e2e passing, first commit (local only; push blocked).
 - 04:40 UTC — Overture features (3.5k buildings), CC0 assets, module split, startup-state fix; pushed.

@@ -264,6 +264,9 @@ export function buildBuildings({ scene, renderer, route, meta, groundAt, nearest
     function setQuality(q) {
         for (const l of lods) l.levels[1].distance = q.buildings.drawDist;
         material.userData.uniforms.uBWinDist.value = q.buildings.windowDist;
+        // Low: the Lambert twin of the facade material (see building-material.js)
+        const use = q.label === 'Low' && material.userData.lowMaterial ? material.userData.lowMaterial : material;
+        for (const m of meshes) if (m.material !== use) m.material = use;
     }
     return { meshes, material, stats, setQuality };
 }

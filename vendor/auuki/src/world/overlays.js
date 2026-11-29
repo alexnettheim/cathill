@@ -4,13 +4,13 @@
 
 import * as THREE from 'three';
 import { srgb } from './util.js';
-import { roadSurfaces, untile, ASPHALT_U0, ASPHALT_U1 } from './road.js';
+import { roadSurfaces, untile, surfaceQuality, ASPHALT_U0, ASPHALT_U1 } from './road.js';
 import { WATER_GLSL, sharedDetailTexture } from './terrain.js';
 import { WORLD_TIME } from './sky.js';
 
 const SEG = 12;   // m, max spacing of draped vertices so the ribbon follows the ground between OSM nodes
 
-export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoad }) {
+export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoad, qualityLevel, onQuality }) {
     const ribbons = (list, mat, lift, maxW, tile, seg = SEG, skipRoute = false) => {
         const p = [], uv = [], ix = [], rib = [];
         for (const r of list) {
@@ -83,5 +83,14 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoa
 float bank = abs(vRib - 0.5) * 2.0;
 outgoingLight = waterShade(outgoingLight, vWPos, uTime, uDetail, 1.0, smoothstep(0.72, 0.98, bank) * (1.0 - smoothstep(150.0, 600.0, length(vWPos - cameraPosition))));`);
     };
-    ribbons((meta.rivers || []), waterMat, 0.35, 20, 4, 1e9);   // rivers: OSM nodes only, as before   // rivers: OSM nodes only, as before
+    ribbons((meta.rivers || []), waterMat, 0.35, 20, 4, 1e9);
+    // quality: one asphalt sample and no normal map on Low; flat (no ripple lookups) river water
+    const setQ = l => {
+        surfaceQuality([roadMat, pathMat], l);
+        const cheap = l === 'low';
+        if (!!waterMat.defines?.WATER_CHEAP !== cheap) {
+            waterMat.defines = cheap ? { WATER_CHEAP: '1' } : {}; waterMat.needsUpdate = true;
+        }
+    };
+    setQ(qualityLevel); onQuality?.push(setQ);   // rivers: OSM nodes only, as before   // rivers: OSM nodes only, as before
 }

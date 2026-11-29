@@ -18,8 +18,12 @@ export function sharedDetailTexture() { return detailCache || (detailCache = det
 // and a sun glint, added after lighting. Shared by the terrain's water class and river ribbons.
 export const WATER_GLSL = `
 vec3 waterShade(vec3 lit, vec3 P, float t, sampler2D det, float amount, float foam) {
+#ifdef WATER_CHEAP
+    vec2 n1 = vec2(0.5), n2 = vec2(0.5);   // Low: flat water, no ripple lookups
+#else
     vec2 n1 = texture2D(det, P.xz / 37.0 + vec2(t * 0.011, t * 0.006)).rg;
     vec2 n2 = texture2D(det, P.xz / 9.0 - vec2(t * 0.019, -t * 0.014)).gb;
+#endif
     vec2 g = (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.22;
     vec3 n = normalize(vec3(g.x, 1.0, g.y));
     vec3 V = normalize(cameraPosition - P);
@@ -156,10 +160,11 @@ export function horizonLight(G, hAt, reach) {
 
 // ───────────────────────── terrain material ─────────────────────────
 const NEAR_SCALE = 5.3, FAR_SCALE = 47.0, ROCK_SCALE = 9.0;
-// Quality: High keeps everything; Medium ends the normal maps at 90 m instead of 160 m; Low draws one
-// ground layer, top-down rock and normal maps only to 60 m. Defines, so a level change recompiles
-// the two terrain programs once.
-const TERRAIN_LEVELS = { high: [0, 35, 160], medium: [1, 30, 90], low: [2, 20, 60] };
+// Quality: High keeps everything, with normal maps faded out by 120 m (detail beyond that is below a
+// pixel); Medium ends them at 80 m; Low draws one ground layer, top-down rock, walls only within
+// 15 m of the road and without normal maps, flat water without ripple lookups, normal maps to 50 m.
+// Defines, so a level change recompiles the two terrain programs once.
+const TERRAIN_LEVELS = { high: [0, 30, 120], medium: [1, 25, 80], low: [2, 20, 50] };
 export function setTerrainQuality(m, level) {
     const [q, n0, n1] = TERRAIN_LEVELS[level] || TERRAIN_LEVELS.high;
     const d = { TERRAIN_Q: q, NRM_NEAR: n0.toFixed(1), NRM_FAR: n1.toFixed(1) };
@@ -182,6 +187,9 @@ export function terrainMaterial(grid, lcTex, detail, ground, level = 'high', gra
         sh.fragmentShader = sh.fragmentShader
             .replace('#include <common>', `#include <common>
 varying vec3 vWPos; varying vec3 vWNormal; varying vec3 vLight; uniform float uTime;
+#if TERRAIN_Q >= 2
+#define WATER_CHEAP
+#endif
 ${WATER_GLSL}
 uniform sampler2D uLc0; uniform sampler2D uLc1; uniform sampler2D uDetail; uniform vec4 uGrid; uniform vec2 uTexel;
 uniform sampler2DArray uAlb; uniform sampler2DArray uNor; uniform vec3 uRockGain; uniform vec3 uScreeGain; uniform float uSnowLine;
@@ -282,7 +290,11 @@ if (wRock > 0.003) {
 }
 
 // ── retaining walls: very steep cut/fill faces within ~25 m of the road ──
+#if TERRAIN_Q >= 2
+float wWall = (1.0 - smoothstep(10.0, 15.0, vLight.z)) * smoothstep(0.60, 0.46, up) * (1.0 - la.a);   // Low: walls right at the road only
+#else
 float wWall = (1.0 - smoothstep(17.0, 26.0, vLight.z)) * smoothstep(0.60, 0.46, up) * (1.0 - la.a);
+#endif
 if (wWall > 0.003) {
     vec2 wbw = pow(abs(N.zx), vec2(6.0)); wbw /= max(wbw.x + wbw.y, 1e-4);
     float wsz = N.z >= 0.0 ? 1.0 : -1.0, wsx = N.x >= 0.0 ? 1.0 : -1.0;
@@ -295,6 +307,7 @@ if (wWall > 0.003) {
     col = mix(col, wallCol, wb);
     col = mix(col, srgbToLin(vec3(0.66, 0.65, 0.62)), cap * 0.8);
     aoTex = mix(aoTex, mix(wc.a, 1.0, smoothstep(30.0, 300.0, dist)), wb);
+#if TERRAIN_Q < 2
     if (nk > 0.0) {
         vec2 nzs = texture(uNor, vec3(wz, 6.0)).xy * 2.0 - 1.0;
         vec2 nxs = texture(uNor, vec3(wx, 6.0)).xy * 2.0 - 1.0;
@@ -302,6 +315,7 @@ if (wWall > 0.003) {
         vec3 px = vec3(0.0, 0.0, -wsx) * nxs.x + vec3(0.0, 1.0, 0.0) * nxs.y;
         nW = normalize(mix(nW, normalize(N + (pz * wbw.x + px * wbw.y) * 1.3 * nk), wb));
     }
+#endif
 }
 
 // ── water and macro variation ──
@@ -318,7 +332,7 @@ reflectedLight.directDiffuse *= mix(0.2, 1.0, vLight.y) * (0.85 + 0.15 * aoTex);
             .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
                 'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;\nif (la.a > 0.02) outgoingLight = waterShade(outgoingLight, vWPos, uTime, uDetail, smoothstep(0.1, 0.6, la.a) * (1.0 - smoothstep(1500.0, 6000.0, dist)), 0.0);');
     };
-    m.customProgramCacheKey = () => `cathill-terrain-v4-${m.defines.TERRAIN_Q}`;
+    m.customProgramCacheKey = () => `cathill-terrain-v5-${m.defines.TERRAIN_Q}`;
     setTerrainQuality(m, level);
     return m;
 }

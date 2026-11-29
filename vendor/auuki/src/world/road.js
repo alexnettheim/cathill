@@ -34,6 +34,21 @@ export function roadSurfaces(renderer) {
 // the strip, so stains fade in and out instead of repeating. Strips map u into [ASPHALT_U0, ASPHALT_U1],
 // which leaves out the photo's long crack (columns ~0.06–0.20) in both samples.
 export const ASPHALT_U0 = 0.20, ASPHALT_U1 = 1.06;
+// Quality for the road-surface materials: Low takes one asphalt sample and drops the normal maps
+// (no derivative tangent frame); Medium and High keep both. Recompiles only on a level change.
+export function surfaceQuality(mats, level) {
+    const low = level === 'low';
+    for (const m of mats) {
+        if (!m.userData.normalMap) m.userData.normalMap = m.normalMap;
+        const nm = low ? null : m.userData.normalMap;
+        const was = !!(m.defines && m.defines.UNTILE_OFF);
+        if (was === low && m.normalMap === nm) continue;
+        m.defines = { ...(m.defines || {}) };
+        if (low) m.defines.UNTILE_OFF = '1'; else delete m.defines.UNTILE_OFF;
+        m.normalMap = nm; m.needsUpdate = true;
+    }
+}
+
 export function untile(sh) {
     sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
@@ -44,19 +59,25 @@ float untileMix = 0.0; vec2 untileUv = vec2(0.0);
 #ifdef USE_MAP
     untileMix = smoothstep(0.25, 0.75, untileNoise(vMapUv.y * 0.31 + 3.7) * 0.7 + untileNoise(vMapUv.y * 1.13) * 0.3);
     untileUv = vec2(1.26 - vMapUv.x, 0.57 - vMapUv.y * 0.77);   // u mirrored about the strip centre
+  #ifdef UNTILE_OFF
+    diffuseColor *= texture2D(map, vMapUv);   // Low: one sample
+  #else
     diffuseColor *= mix(texture2D(map, vMapUv), texture2D(map, untileUv), untileMix);
+  #endif
 #endif`)
         .replace('#include <normal_fragment_maps>', `
 #ifdef USE_NORMALMAP_TANGENTSPACE
     vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+  #ifndef UNTILE_OFF
     vec3 mapN2 = texture2D(normalMap, untileUv).xyz * 2.0 - 1.0; mapN2.xy = -mapN2.xy;   // 180° turn
     mapN = normalize(mix(mapN, mapN2, untileMix));
+  #endif
     mapN.xy *= normalScale;
     normal = normalize(tbn * mapN);
 #endif`);
 }
 
-export function buildRoad({ scene, renderer, route, meta, groundAt }) {
+export function buildRoad({ scene, renderer, route, meta, groundAt, qualityLevel, onQuality }) {
     const { X, Z, Y, TX, TZ, K, STEP, N, L } = route;
 
     // ── road ribbon, gravel shoulders and skirts ──
@@ -85,6 +106,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
     };
     const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const skirtMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xa49a88), side: THREE.DoubleSide });
+    surfaceQuality([roadMat, shoulderMat], qualityLevel);
+    onQuality?.push(l => surfaceQuality([roadMat, shoulderMat], l));
     {
         const SX = new Float32Array(N), SZ = new Float32Array(N), KS = new Float32Array(N), W = 5;
         for (let i = 0; i < N; i++) {

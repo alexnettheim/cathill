@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { parsePack, inflatePack, createRoute, heightGrid, clamp, lerp } from './route.js';
 import { createBridge } from './bridge.js';
 import { SUN_DIR, V3 } from './util.js';
-import { createStage } from './sky.js';
+import { createStage, setSkyQuality } from './sky.js';
 import { buildTerrain, loadGroundTextures } from './terrain.js';
 import { buildRoad } from './road.js';
 import { buildForests } from './vegetation.js';
@@ -58,7 +58,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     // ── stage and shared context ──
     // Build order matches the original single-file renderer so object/material ids (and with
     // them three's render-sort tie-breaks) are unchanged.
-    const { renderer, scene, camera, sun, pixelRatio: pr0 } = createStage(root);
+    const { renderer, scene, camera, sun, sky, pixelRatio: pr0 } = createStage(root);
     let pixelRatio = pr0;
     const ground = await groundP;
     ground.albedo.anisotropy = ground.normal.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
@@ -67,6 +67,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     let qualityMode = ['auto', ...QUALITY_LEVELS].includes(settings.qualityMode) ? settings.qualityMode : 'auto';
     let level = qualityMode === 'auto' ? normLevel(settings.quality) : qualityMode;
     const ctx = { THREE, scene, renderer, camera, sun, routeId, route, pack, meta, near, far, groundAt, nearestRoad, ground, quality: QUALITY[level], qualityLevel: level, onQuality: [] };
+    setSkyQuality(sky, level); ctx.onQuality.push(l => setSkyQuality(sky, l));
 
     // Yield between build stages so Auuki's trainer data, ERG writes and clock ticks are not held
     // up for the whole build (it can take seconds on a slow machine).

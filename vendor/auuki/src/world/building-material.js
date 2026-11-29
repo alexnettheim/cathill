@@ -193,6 +193,21 @@ mapN.xy *= 1.0 - bFlat;
 normal = normalize(tbn * mapN);`);
     };
     mat.userData.uniforms = uniforms;   // quality hook (uBWinDist)
+    // Low quality twin: same textures, tint and windows, but Lambert lighting and no normal map, so
+    // no GGX specular and no derivative tangent frame per pixel (dense town centres stay cheap).
+    // It shares the uniforms object, so the texture swap below reaches it too.
+    const low = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    low.onBeforeCompile = sh => {
+        Object.assign(sh.uniforms, uniforms);
+        sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', '#include <common>' + VERT_HEAD)
+            .replace('#include <begin_vertex>', '#include <begin_vertex>' + VERT_BODY);
+        sh.fragmentShader = sh.fragmentShader
+            .replace('#include <common>', '#include <common>' + FRAG_HEAD)
+            .replace('#include <map_fragment>', FRAG_MAP);
+    };
+    low.customProgramCacheKey = () => 'cathill-building-low-v1';
+    mat.userData.lowMaterial = low;
     mat.customProgramCacheKey = () => 'cathill-building-v1';
     const aniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
     loadArrays(aniso).then(({ tex, plasterMean }) => {
