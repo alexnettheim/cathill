@@ -1,9 +1,12 @@
 // CATHILL World: terrain. A coarse backdrop grid plus a detailed corridor split into LOD chunks,
-// shaded by a landcover-splatting Lambert material.
+// shaded by a textured splatting material: CC0 ground photos (grass, forest floor, scree, snow,
+// gravel, rock) chosen per fragment from the landcover weights plus slope and altitude rules,
+// sampled at two scales against tiling, with distance-faded normal maps, biplanar rock on steep
+// faces, and per-vertex sky visibility and terrain sun shadow precomputed from the height grid.
 
 import * as THREE from 'three';
 import { clamp, lerp } from './route.js';
-import { hash2 } from './util.js';
+import { hash2, SUN_DIR } from './util.js';
 
 // ───────────────────────── textures ─────────────────────────
 export function detailTexture() {    // tileable value noise at three frequencies (r, g, b)
@@ -22,6 +25,55 @@ export function detailTexture() {    // tileable value noise at three frequencie
     t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
     t.generateMipmaps = true; t.needsUpdate = true;
     return t;
+}
+
+// Ground photo sets, in texture-array layer order. Layers 0..4 are top-down "base" ground; layer 5
+// (rock) is only drawn with side projections on steep faces.
+const GROUND = [
+    { name: 'grass', albedo: new URL('./assets/textures/grass/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/grass/normal.jpg', import.meta.url), arm: new URL('./assets/textures/grass/arm.jpg', import.meta.url) },
+    { name: 'forest_floor', albedo: new URL('./assets/textures/forest_floor/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/forest_floor/normal.jpg', import.meta.url), arm: new URL('./assets/textures/forest_floor/arm.jpg', import.meta.url) },
+    { name: 'scree', albedo: new URL('./assets/textures/scree/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/scree/normal.jpg', import.meta.url), arm: new URL('./assets/textures/scree/arm.jpg', import.meta.url) },
+    { name: 'snow', albedo: new URL('./assets/textures/snow/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/snow/normal.jpg', import.meta.url), arm: new URL('./assets/textures/snow/arm.jpg', import.meta.url) },
+    { name: 'gravel_edge', albedo: new URL('./assets/textures/gravel_edge/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/gravel_edge/normal.jpg', import.meta.url), arm: new URL('./assets/textures/gravel_edge/arm.jpg', import.meta.url) },
+    { name: 'rock', albedo: new URL('./assets/textures/rock/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/rock/normal.jpg', import.meta.url), arm: new URL('./assets/textures/rock/arm.jpg', import.meta.url) },
+];
+const TEX = 1024;
+
+async function decode(url) {   // JPEG → RGBA bytes at TEX×TEX (no colour management, rows top-down)
+    const blob = await (await fetch(url)).blob();
+    const bmp = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none', resizeWidth: TEX, resizeHeight: TEX, resizeQuality: 'high' });
+    const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(TEX, TEX) : Object.assign(document.createElement('canvas'), { width: TEX, height: TEX });
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0); bmp.close?.();
+    return g.getImageData(0, 0, TEX, TEX).data;
+}
+
+// Two RGBA texture arrays: albedo (sRGB rgb + ambient occlusion in alpha, which doubles as the
+// height used for height-blending) and normal (linear xy, roughness in z). 2 × 6 layers × 1024²
+// with mipmaps ≈ 64 MB of GPU memory.
+export async function loadGroundTextures(renderer) {
+    const L = GROUND.length, px = TEX * TEX * 4;
+    const alb = new Uint8Array(px * L), nor = new Uint8Array(px * L);
+    await Promise.all(GROUND.map(async (s, k) => {
+        const [a, n, m] = await Promise.all([decode(s.albedo), decode(s.normal), decode(s.arm)]);
+        const o = k * px;
+        for (let i = 0; i < px; i += 4) {
+            alb[o + i] = a[i]; alb[o + i + 1] = a[i + 1]; alb[o + i + 2] = a[i + 2]; alb[o + i + 3] = m[i];
+            nor[o + i] = n[i]; nor[o + i + 1] = n[i + 1]; nor[o + i + 2] = m[i + 1]; nor[o + i + 3] = 255;
+        }
+    }));
+    const aniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+    const mk = (data, srgbSpace) => {
+        const t = new THREE.DataArrayTexture(data, TEX, TEX, L);
+        t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+        t.generateMipmaps = true; t.anisotropy = aniso;
+        if (srgbSpace) t.colorSpace = THREE.SRGBColorSpace;
+        t.needsUpdate = true;
+        return t;
+    };
+    return { albedo: mk(alb, true), normal: mk(nor, false) };
 }
 
 // Landcover classes → two RGBA weight textures (8 classes), softened so borders blend.
@@ -43,61 +95,171 @@ export function landcoverTextures(lc, nx, nz) {
     });
 }
 
+// ───────────────────────── sky visibility and terrain sun shadow ─────────────────────────
+// For every grid vertex: the fraction of sky not hidden by the surrounding horizon (8 directions,
+// out to `reach` metres) and whether ridges block the sun. hAt(x, z) is the full height field
+// (corridor plus backdrop), so valley walls kilometres away still darken the valley floor.
+const SUN_H = Math.hypot(SUN_DIR.x, SUN_DIR.z), SUN_TAN = SUN_DIR.y / SUN_H;
+const SUN_DX = SUN_DIR.x / SUN_H, SUN_DZ = SUN_DIR.z / SUN_H;
+export function horizonLight(G, hAt, reach) {
+    const n = G.nx * G.nz, out = new Float32Array(n * 2);
+    const dirs = [];
+    for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4 + 0.2; dirs.push([Math.cos(a), Math.sin(a)]); }
+    const steps = []; for (let d = G.sp; d <= reach; d *= 2) steps.push(d);
+    const sunSteps = []; for (let d = G.sp; d <= reach; d *= 1.45) sunSteps.push(d);
+    // samples inside the grid read it directly; further out fall back to hAt
+    const local = (x, z) => {
+        const fx = (x - G.x0) / G.sp, fz = (z - G.z0) / G.sp;
+        if (fx < 0 || fz < 0 || fx > G.nx - 1.001 || fz > G.nz - 1.001) return hAt(x, z);
+        const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j, a = j * G.nx + i, h = G.h;
+        return (h[a] * (1 - u) + h[a + 1] * u) * (1 - v) + (h[a + G.nx] * (1 - u) + h[a + G.nx + 1] * u) * v;
+    };
+    for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
+        const q = j * G.nx + i, x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, h0 = G.h[q] + 1.5;
+        let occ = 0;
+        for (const [dx, dz] of dirs) {
+            let m = 0;
+            for (const d of steps) { const t = (local(x + dx * d, z + dz * d) - h0) / d; if (t > m) m = t; }
+            occ += m / Math.sqrt(1 + m * m);   // sin of the horizon angle
+        }
+        let sm = -1;
+        for (const d of sunSteps) { const t = (local(x + SUN_DX * d, z + SUN_DZ * d) - h0) / d; if (t > sm) sm = t; }
+        out[q * 2] = 1 - occ / 8;
+        out[q * 2 + 1] = clamp((SUN_TAN - sm) / 0.06 + 0.5, 0, 1);
+    }
+    return out;
+}
+
 // ───────────────────────── terrain material ─────────────────────────
-export function terrainMaterial(grid, lcTex, detail) {
+const NEAR_SCALE = 5.3, FAR_SCALE = 47.0, ROCK_SCALE = 9.0;
+export function terrainMaterial(grid, lcTex, detail, ground) {
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff });
     m.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, {
             uLc0: { value: lcTex[0] }, uLc1: { value: lcTex[1] }, uDetail: { value: detail },
+            uAlb: { value: ground.albedo }, uNor: { value: ground.normal },
             uGrid: { value: new THREE.Vector4(grid.x0, grid.z0, 1 / ((grid.nx - 1) * grid.sp), 1 / ((grid.nz - 1) * grid.sp)) },
             uTexel: { value: new THREE.Vector2(0.5 / grid.nx, 0.5 / grid.nz) },
         });
         sh.vertexShader = sh.vertexShader
-            .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNormal;')
-            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNormal = normalize(mat3(modelMatrix) * objectNormal);');
+            .replace('#include <common>', '#include <common>\nattribute vec2 aLight;\nvarying vec3 vWPos;\nvarying vec3 vWNormal;\nvarying vec2 vLight;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNormal = normalize(mat3(modelMatrix) * objectNormal);\nvLight = aLight;');
         sh.fragmentShader = sh.fragmentShader
             .replace('#include <common>', `#include <common>
-varying vec3 vWPos; varying vec3 vWNormal;
+varying vec3 vWPos; varying vec3 vWNormal; varying vec2 vLight;
 uniform sampler2D uLc0; uniform sampler2D uLc1; uniform sampler2D uDetail; uniform vec4 uGrid; uniform vec2 uTexel;
-vec3 srgbToLin(vec3 c) { return pow(c, vec3(2.2)); }`)
+uniform sampler2DArray uAlb; uniform sampler2DArray uNor;
+vec3 srgbToLin(vec3 c) { return pow(c, vec3(2.2)); }
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.55, 0.15)); }`)
             .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
 vec2 luv = clamp((vWPos.xz - uGrid.xy) * uGrid.zw, uTexel, 1.0 - uTexel);
 vec4 la = texture2D(uLc0, luv);   // grass, forest, rock, water
 vec4 lb = texture2D(uLc1, luv);   // urban, farm, snow, scrub
-float n1 = texture2D(uDetail, vWPos.xz / 420.0).r;
-float n2 = texture2D(uDetail, vWPos.xz / 61.0).g;
-float n3 = texture2D(uDetail, vWPos.xz / 7.3).b;
+vec3 nz = texture2D(uDetail, vWPos.xz / 400.0).rgb;   // macro noise at ~100, 50 and 12 m
+float dist = length(vWPos - cameraPosition);
 float alt = vWPos.y;
-vec3 grassLo = srgbToLin(vec3(0.42, 0.53, 0.24)), grassHi = srgbToLin(vec3(0.55, 0.58, 0.30));
-vec3 alpine  = srgbToLin(vec3(0.55, 0.53, 0.36));
-vec3 grass   = mix(mix(grassLo, grassHi, n1), alpine, smoothstep(1850.0, 2300.0, alt + (n2 - 0.5) * 160.0));
-vec3 forest  = srgbToLin(vec3(0.20, 0.27, 0.15));
-vec3 rock    = mix(srgbToLin(vec3(0.50, 0.48, 0.45)), srgbToLin(vec3(0.62, 0.59, 0.54)), n2);
-vec3 water   = srgbToLin(vec3(0.24, 0.40, 0.50));
-vec3 urban   = srgbToLin(vec3(0.56, 0.54, 0.50));
-vec3 farm    = mix(srgbToLin(vec3(0.55, 0.60, 0.30)), srgbToLin(vec3(0.66, 0.62, 0.38)), n2);
-vec3 snow    = srgbToLin(vec3(0.94, 0.96, 0.98));
-vec3 scrub   = srgbToLin(vec3(0.36, 0.42, 0.22));
-float wsum = dot(la, vec4(1.0)) + dot(lb, vec4(1.0));
-vec3 col = (grass * la.r + forest * la.g + rock * la.b + water * la.a + urban * lb.r + farm * lb.g + snow * lb.b + scrub * lb.a) / max(wsum, 0.001);
-float up = normalize(vWNormal).y;
-float steep = (1.0 - smoothstep(0.52, 0.72, up + (n2 - 0.5) * 0.10)) * (1.0 - la.a);   // GLSL smoothstep needs edge0 < edge1
-col = mix(col, rock * (0.85 + 0.3 * n3), steep);
-col = mix(col, snow, smoothstep(2700.0 + n1 * 250.0, 2900.0 + n1 * 250.0, alt) * smoothstep(0.55, 0.8, up));
-col *= 0.86 + 0.18 * n3 + 0.10 * (n2 - 0.5);
-vec4 diffuseColor = vec4(col, opacity);`);
+vec3 N = normalize(vWNormal);
+float up = N.y;
+
+// ── base ground weights: 0 grass, 1 forest floor, 2 scree, 3 snow, 4 gravel ──
+float midSteep = smoothstep(0.90, 0.78, up + (nz.g - 0.5) * 0.12);
+float alpineZ = smoothstep(1900.0, 2500.0, alt + (nz.r - 0.5) * 300.0);
+float wSnow = lb.b + smoothstep(2650.0, 2900.0, alt + nz.r * 250.0) * smoothstep(0.55, 0.8, up) * 2.0;
+float wl0 = (la.r + lb.g + lb.a + lb.r * 0.55) * (1.0 - 0.6 * alpineZ);
+float wl1 = la.g;
+float wl2 = la.b + la.a * 0.6 + midSteep * smoothstep(1250.0, 1900.0, alt) * 0.7 + (la.r + lb.a) * alpineZ * 0.6;
+float wl3 = wSnow;
+float wl4 = lb.r * 0.8;
+// top two layers, unrolled with scalar compares (no dynamically indexed arrays)
+float i1 = 0.0, w1 = wl0, i2 = 1.0, w2 = wl1;
+if (w2 > w1) { i1 = 1.0; i2 = 0.0; w1 = wl1; w2 = wl0; }
+#define TOP2(K, W) if (W > w1) { i2 = i1; w2 = w1; i1 = K; w1 = W; } else if (W > w2) { i2 = K; w2 = W; }
+TOP2(2.0, wl2) TOP2(3.0, wl3) TOP2(4.0, wl4)
+float ws = max(w1 + w2, 1e-3); w1 /= ws; w2 /= ws;
+
+// ── two-scale top-down sampling ──
+vec2 uvN = vWPos.xz / ${NEAR_SCALE.toFixed(2)}, uvF = vWPos.xz / ${FAR_SCALE.toFixed(2)} + 0.37;
+vec4 a1 = texture(uAlb, vec3(uvN, i1));
+vec4 a2 = a1;
+if (w2 > 0.015) a2 = texture(uAlb, vec3(uvN, i2));   // most fragments sit inside one class
+else w2 = 0.0;
+// the far-scale sample of the dominant layer modulates both, breaking up the near tiling
+vec3 f1 = texture(uAlb, vec3(uvF, i1)).rgb;
+float farMix = 0.35 + 0.45 * smoothstep(20.0, 400.0, dist);
+vec3 c1 = mix(a1.rgb, f1, farMix), c2 = a2.rgb * mix(1.0, lum(f1) / max(lum(a1.rgb), 0.02), farMix * 0.5);
+// height blend: the occlusion channel stands in for height, so grass tufts poke through gravel
+float hb = 0.35 * (1.0 - smoothstep(200.0, 1500.0, dist));
+float ma = max(w1 + a1.a * hb, w2 + a2.a * hb) - 0.18;
+float b1 = max(w1 + a1.a * hb - ma, 0.0), b2 = max(w2 + a2.a * hb - ma, 0.0);
+float bs = max(b1 + b2, 1e-4); b1 /= bs; b2 /= bs;
+// per-layer tints: lusher valley grass, drier alpine meadow, shaded forest floor fading to canopy
+float farm = lb.g / max(la.r + lb.g + lb.a, 1e-3);
+vec3 tGrass = mix(mix(vec3(0.74, 1.04, 0.92), vec3(0.95, 1.02, 0.70), farm), vec3(1.05, 0.98, 0.72), alpineZ) * (0.86 + 0.28 * nz.r);
+vec3 tScree = vec3(0.98, 0.96, 0.92) * (0.9 + 0.2 * nz.g);
+#define TINT(I) (I < 0.5 ? tGrass : I < 1.5 ? vec3(0.19, 0.30, 0.17) : I < 2.5 ? tScree : I < 3.5 ? vec3(1.06, 1.08, 1.12) : vec3(0.86, 0.87, 0.88))
+vec3 col = c1 * TINT(i1) * b1 + c2 * TINT(i2) * b2;
+float canopy = (float(i1 == 1.0) * b1 + float(i2 == 1.0) * b2) * smoothstep(120.0, 1800.0, dist);
+col = mix(col, srgbToLin(vec3(0.19, 0.27, 0.15)) * (0.85 + 0.3 * nz.g), canopy);
+float aoTex = mix(a1.a * b1 + a2.a * b2, 1.0, smoothstep(30.0, 300.0, dist));
+
+// ── normals: distance-faded tangent-space detail on the top-down projection ──
+vec3 nW = N;
+float nk = 1.0 - smoothstep(35.0, 160.0, dist);
+if (nk > 0.0) {
+    // dominant layer's normal map only (one lookup), faded by its blend share
+    float ni = b1 >= b2 ? i1 : i2;
+    vec2 nt = (texture(uNor, vec3(uvN, ni)).xy * 2.0 - 1.0) * max(b1, b2) * nk;
+    vec3 T = normalize(vec3(1.0, 0.0, 0.0) - N * N.x), B = normalize(vec3(0.0, 0.0, -1.0) + N * N.z);
+    nW = normalize(N + T * nt.x + B * nt.y);
+}
+
+// ── rock: biplanar side projections on steep faces ──
+float wRock = smoothstep(0.80, 0.62, up + (nz.b - 0.5) * 0.10 - la.b * 0.10) * (1.0 - la.a) * (1.0 - wSnow * 0.5);
+if (wRock > 0.003) {
+    vec2 bw = pow(abs(N.zx), vec2(4.0)); bw /= max(bw.x + bw.y, 1e-4);
+    float sz = N.z >= 0.0 ? 1.0 : -1.0, sx = N.x >= 0.0 ? 1.0 : -1.0;
+    vec2 uz = vec2(vWPos.x * sz, -vWPos.y) / ${ROCK_SCALE.toFixed(1)}, ux = vec2(-vWPos.z * sx, -vWPos.y) / ${ROCK_SCALE.toFixed(1)};
+    vec4 rz = texture(uAlb, vec3(uz, 5.0)), rx = texture(uAlb, vec3(ux, 5.0));
+    vec4 rc = rz * bw.x + rx * bw.y;
+    vec3 rockCol = rc.rgb * mix(vec3(0.95, 0.93, 0.90), vec3(1.08, 1.04, 0.98), nz.g) * (0.8 + 0.4 * nz.r);
+    // rock breaks through in its darker cracks first
+    float rb = smoothstep(0.0, 1.0, clamp(wRock * 1.6 - 0.3 + (0.5 - rc.a) * 0.6, 0.0, 1.0));
+    col = mix(col, rockCol, rb);
+    aoTex = mix(aoTex, mix(rc.a, 1.0, smoothstep(30.0, 300.0, dist)), rb);
+    if (nk > 0.0) {
+        vec2 nzs = texture(uNor, vec3(uz, 5.0)).xy * 2.0 - 1.0;
+        vec2 nxs = texture(uNor, vec3(ux, 5.0)).xy * 2.0 - 1.0;
+        vec3 pz = vec3(sz, 0.0, 0.0) * nzs.x + vec3(0.0, 1.0, 0.0) * nzs.y;
+        vec3 px = vec3(0.0, 0.0, -sx) * nxs.x + vec3(0.0, 1.0, 0.0) * nxs.y;
+        nW = normalize(mix(nW, normalize(N + (pz * bw.x + px * bw.y) * 1.2 * nk), rb));
+    }
+}
+
+// ── water and macro variation ──
+col = mix(col, srgbToLin(vec3(0.24, 0.36, 0.42)), la.a * 0.8);
+nW = normalize(mix(nW, N, la.a));
+col *= 0.9 + 0.2 * nz.b * (1.0 - smoothstep(100.0, 900.0, dist)) + 0.12 * (nz.g - 0.5);
+vec4 diffuseColor = vec4(col, opacity);`)
+            .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);')
+            .replace('#include <aomap_fragment>', `
+// sky visibility darkens creases and valley floors; ridges cast their shadow over the valley
+reflectedLight.indirectDiffuse *= mix(0.3, 1.1, vLight.x) * (0.6 + 0.4 * aoTex);
+reflectedLight.directDiffuse *= mix(0.12, 1.0, vLight.y) * (0.8 + 0.2 * aoTex);
+#include <aomap_fragment>`);
     };
+    m.customProgramCacheKey = () => 'cathill-terrain-v2';
     return m;
 }
 
 // Grid → geometry for a rectangular window [i0..i1]×[j0..j1] at a stride, with an edge skirt.
-export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8) {
+export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8, light = null) {
     const nx = Math.floor((i1 - i0) / stride) + 1, nz = Math.floor((j1 - j0) / stride) + 1;
-    const pos = [], nor = [], idx = [];
+    const pos = [], nor = [], idx = [], lit = [];
     const vert = (i, j, drop) => {
-        const x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, y = G.h[j * G.nx + i] - drop;
+        const q = j * G.nx + i, x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, y = G.h[q] - drop;
         pos.push(x - cx, y, z - cz);
         const n = normalsFrom(i, j); nor.push(n[0], n[1], n[2]);
+        if (light) lit.push(light[q * 2], light[q * 2 + 1]); else lit.push(1, 1);
     };
     for (let b = 0; b < nz; b++) for (let a = 0; a < nx; a++) vert(Math.min(i0 + a * stride, i1), Math.min(j0 + b * stride, j1), 0);
     for (let b = 0; b < nz - 1; b++) for (let a = 0; a < nx - 1; a++) {
@@ -119,6 +281,7 @@ export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, ski
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('aLight', new THREE.Float32BufferAttribute(lit, 2));
     g.setIndex(idx);
     g.computeBoundingSphere();
     return g;
@@ -133,17 +296,23 @@ export function gridNormals(G) {
 }
 
 // Adds the far backdrop and the near corridor (64-cell chunks, three LOD strides) to ctx.scene.
-export function buildTerrain({ scene, pack, near, far }) {
+// ctx.ground is the texture set from loadGroundTextures().
+export function buildTerrain({ scene, pack, near, far, ground }) {
     const detail = detailTexture();
-    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail);
-    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail);
+    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground);
+    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground);
+    const hAt = (x, z) => near.contains(x, z, near.sp) ? near.at(x, z) : far.at(x, z);
+    const nearLight = horizonLight(near, hAt, 4096);
+    const farLight = horizonLight(far, (x, z) => far.at(x, z), 6400);
     {   // far backdrop, sunk under the detailed corridor
         const fh = { ...far, h: Float32Array.from(far.h) };
         for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) {
             if (near.contains(far.x0 + i * far.sp, far.z0 + j * far.sp, far.sp * 1.5)) fh.h[j * far.nx + i] -= 45;
         }
-        const g = gridGeometry(fh, 0, 0, far.nx - 1, far.nz - 1, 1, gridNormals(far), 0, 0, 0);
-        const m = new THREE.Mesh(g, farMat); m.receiveShadow = true; scene.add(m);
+        const g = gridGeometry(fh, 0, 0, far.nx - 1, far.nz - 1, 1, gridNormals(far), 0, 0, 0, farLight);
+        // drawn after the opaque corridor so the depth test rejects the sunk backdrop underneath it
+        // instead of running the splatting shader twice for those pixels
+        const m = new THREE.Mesh(g, farMat); m.receiveShadow = true; m.renderOrder = 1; scene.add(m);
     }
     const CH = 64, nearNormals = gridNormals(near);
     const chunks = [];
@@ -152,10 +321,17 @@ export function buildTerrain({ scene, pack, near, far }) {
         const cx = near.x0 + (i0 + i1) / 2 * near.sp, cz = near.z0 + (j0 + j1) / 2 * near.sp;
         const lod = new THREE.LOD(); lod.position.set(cx, 0, cz);
         [[1, 0], [2, 900], [4, 2400]].forEach(([stride, dist]) => {
-            const m = new THREE.Mesh(gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6), nearMat);
+            const m = new THREE.Mesh(gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight), nearMat);
             m.receiveShadow = true; lod.addLevel(m, dist);
         });
         scene.add(lod); chunks.push({ lod, cx, cz });
     }
-    return { chunks };
+    return { chunks, sunAt: (x, z) => sampleLight(near, nearLight, x, z, 1) };
+}
+
+function sampleLight(G, light, x, z, c) {
+    const fx = clamp((x - G.x0) / G.sp, 0, G.nx - 1.001), fz = clamp((z - G.z0) / G.sp, 0, G.nz - 1.001);
+    const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j, a = j * G.nx + i;
+    const L = q => light[q * 2 + c];
+    return lerp(lerp(L(a), L(a + 1), u), lerp(L(a + G.nx), L(a + G.nx + 1), u), v);
 }
