@@ -196,10 +196,10 @@ float bs = max(b1 + b2, 1e-4); b1 /= bs; b2 /= bs;
 float farm = lb.g / max(la.r + lb.g + lb.a, 1e-3);
 vec3 tGrass = mix(mix(vec3(0.74, 1.04, 0.92), vec3(0.95, 1.02, 0.70), farm), vec3(1.05, 0.98, 0.72), alpineZ) * (0.86 + 0.28 * nz.r);
 vec3 tScree = vec3(0.98, 0.96, 0.92) * (0.9 + 0.2 * nz.g);
-#define TINT(I) (I < 0.5 ? tGrass : I < 1.5 ? vec3(0.19, 0.30, 0.17) : I < 2.5 ? tScree : I < 3.5 ? vec3(1.06, 1.08, 1.12) : vec3(0.86, 0.87, 0.88))
+#define TINT(I) (I < 0.5 ? tGrass : I < 1.5 ? vec3(0.30, 0.42, 0.24) : I < 2.5 ? tScree : I < 3.5 ? vec3(1.06, 1.08, 1.12) : vec3(0.86, 0.87, 0.88))
 vec3 col = c1 * TINT(i1) * b1 + c2 * TINT(i2) * b2;
 float canopy = (float(i1 == 1.0) * b1 + float(i2 == 1.0) * b2) * smoothstep(120.0, 1800.0, dist);
-col = mix(col, srgbToLin(vec3(0.19, 0.27, 0.15)) * (0.85 + 0.3 * nz.g), canopy);
+col = mix(col, srgbToLin(vec3(0.23, 0.32, 0.17)) * (0.85 + 0.3 * nz.g), canopy);
 float aoTex = mix(a1.a * b1 + a2.a * b2, 1.0, smoothstep(30.0, 300.0, dist));
 
 // ── normals: distance-faded tangent-space detail on the top-down projection ──
@@ -243,8 +243,8 @@ vec4 diffuseColor = vec4(col, opacity);`)
             .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);')
             .replace('#include <aomap_fragment>', `
 // sky visibility darkens creases and valley floors; ridges cast their shadow over the valley
-reflectedLight.indirectDiffuse *= mix(0.3, 1.1, vLight.x) * (0.6 + 0.4 * aoTex);
-reflectedLight.directDiffuse *= mix(0.12, 1.0, vLight.y) * (0.8 + 0.2 * aoTex);
+reflectedLight.indirectDiffuse *= mix(0.55, 1.05, vLight.x) * (0.7 + 0.3 * aoTex);
+reflectedLight.directDiffuse *= mix(0.2, 1.0, vLight.y) * (0.85 + 0.15 * aoTex);
 #include <aomap_fragment>`);
     };
     m.customProgramCacheKey = () => 'cathill-terrain-v2';
