@@ -54,7 +54,7 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     buildTerrain(ctx);
     buildRoad(ctx);
     buildForests(ctx);
-    buildBuildings(ctx);
+    const buildings = buildBuildings(ctx);
     buildRibbons(ctx);
 
     const { group: rider, wheels, body, poseLegs } = createRider();
@@ -137,7 +137,7 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
     }
 
     const api = {
-        stats, route, bridge,
+        stats, route, bridge, buildings,
         setActive(on) {
             if (on === active) return;
             active = on; bridge.setEnabled(on);
