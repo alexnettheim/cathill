@@ -132,7 +132,17 @@ export function horizonLight(G, hAt, reach) {
 
 // ───────────────────────── terrain material ─────────────────────────
 const NEAR_SCALE = 5.3, FAR_SCALE = 47.0, ROCK_SCALE = 9.0;
-export function terrainMaterial(grid, lcTex, detail, ground) {
+// Quality: High keeps everything; Medium ends the normal maps at 90 m instead of 160 m; Low draws one
+// ground layer, top-down rock and normal maps only to 60 m. Defines, so a level change recompiles
+// the two terrain programs once.
+const TERRAIN_LEVELS = { high: [0, 35, 160], medium: [1, 30, 90], low: [2, 20, 60] };
+export function setTerrainQuality(m, level) {
+    const [q, n0, n1] = TERRAIN_LEVELS[level] || TERRAIN_LEVELS.high;
+    const d = { TERRAIN_Q: q, NRM_NEAR: n0.toFixed(1), NRM_FAR: n1.toFixed(1) };
+    if (m.defines && m.defines.TERRAIN_Q === q) return;
+    m.defines = d; m.needsUpdate = true;
+}
+export function terrainMaterial(grid, lcTex, detail, ground, level = 'high') {
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff });
     m.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, {
@@ -181,8 +191,12 @@ float ws = max(w1 + w2, 1e-3); w1 /= ws; w2 /= ws;
 vec2 uvN = vWPos.xz / ${NEAR_SCALE.toFixed(2)}, uvF = vWPos.xz / ${FAR_SCALE.toFixed(2)} + 0.37;
 vec4 a1 = texture(uAlb, vec3(uvN, i1));
 vec4 a2 = a1;
+#if TERRAIN_Q < 2
 if (w2 > 0.015) a2 = texture(uAlb, vec3(uvN, i2));   // most fragments sit inside one class
 else w2 = 0.0;
+#else
+w2 = 0.0;   // Low: dominant layer only
+#endif
 // the far-scale sample of the dominant layer modulates both, breaking up the near tiling
 vec3 f1 = texture(uAlb, vec3(uvF, i1)).rgb;
 float farMix = 0.35 + 0.45 * smoothstep(20.0, 400.0, dist);
@@ -204,7 +218,7 @@ float aoTex = mix(a1.a * b1 + a2.a * b2, 1.0, smoothstep(30.0, 300.0, dist));
 
 // ── normals: distance-faded tangent-space detail on the top-down projection ──
 vec3 nW = N;
-float nk = 1.0 - smoothstep(35.0, 160.0, dist);
+float nk = 1.0 - smoothstep(NRM_NEAR, NRM_FAR, dist);   // per quality level
 if (nk > 0.0) {
     // dominant layer's normal map only (one lookup), faded by its blend share
     float ni = b1 >= b2 ? i1 : i2;
@@ -216,16 +230,21 @@ if (nk > 0.0) {
 // ── rock: biplanar side projections on steep faces ──
 float wRock = smoothstep(0.80, 0.62, up + (nz.b - 0.5) * 0.10 - la.b * 0.10) * (1.0 - la.a) * (1.0 - wSnow * 0.5);
 if (wRock > 0.003) {
+#if TERRAIN_Q < 2
     vec2 bw = pow(abs(N.zx), vec2(4.0)); bw /= max(bw.x + bw.y, 1e-4);
     float sz = N.z >= 0.0 ? 1.0 : -1.0, sx = N.x >= 0.0 ? 1.0 : -1.0;
     vec2 uz = vec2(vWPos.x * sz, -vWPos.y) / ${ROCK_SCALE.toFixed(1)}, ux = vec2(-vWPos.z * sx, -vWPos.y) / ${ROCK_SCALE.toFixed(1)};
     vec4 rz = texture(uAlb, vec3(uz, 5.0)), rx = texture(uAlb, vec3(ux, 5.0));
     vec4 rc = rz * bw.x + rx * bw.y;
+#else
+    vec4 rc = texture(uAlb, vec3(vWPos.xz / ${ROCK_SCALE.toFixed(1)}, 5.0));   // Low: plain top-down rock
+#endif
     vec3 rockCol = rc.rgb * mix(vec3(0.95, 0.93, 0.90), vec3(1.08, 1.04, 0.98), nz.g) * (0.8 + 0.4 * nz.r);
     // rock breaks through in its darker cracks first
     float rb = smoothstep(0.0, 1.0, clamp(wRock * 1.6 - 0.3 + (0.5 - rc.a) * 0.6, 0.0, 1.0));
     col = mix(col, rockCol, rb);
     aoTex = mix(aoTex, mix(rc.a, 1.0, smoothstep(30.0, 300.0, dist)), rb);
+#if TERRAIN_Q < 2
     if (nk > 0.0) {
         vec2 nzs = texture(uNor, vec3(uz, 5.0)).xy * 2.0 - 1.0;
         vec2 nxs = texture(uNor, vec3(ux, 5.0)).xy * 2.0 - 1.0;
@@ -233,6 +252,7 @@ if (wRock > 0.003) {
         vec3 px = vec3(0.0, 0.0, -sx) * nxs.x + vec3(0.0, 1.0, 0.0) * nxs.y;
         nW = normalize(mix(nW, normalize(N + (pz * bw.x + px * bw.y) * 1.2 * nk), rb));
     }
+#endif
 }
 
 // ── water and macro variation ──
@@ -247,7 +267,8 @@ reflectedLight.indirectDiffuse *= mix(0.55, 1.05, vLight.x) * (0.7 + 0.3 * aoTex
 reflectedLight.directDiffuse *= mix(0.2, 1.0, vLight.y) * (0.85 + 0.15 * aoTex);
 #include <aomap_fragment>`);
     };
-    m.customProgramCacheKey = () => 'cathill-terrain-v2';
+    m.customProgramCacheKey = () => `cathill-terrain-v3-${m.defines.TERRAIN_Q}`;
+    setTerrainQuality(m, level);
     return m;
 }
 
@@ -297,10 +318,11 @@ export function gridNormals(G) {
 
 // Adds the far backdrop and the near corridor (64-cell chunks, three LOD strides) to ctx.scene.
 // ctx.ground is the texture set from loadGroundTextures().
-export function buildTerrain({ scene, pack, near, far, ground }) {
+export function buildTerrain({ scene, pack, near, far, ground, qualityLevel = 'high', onQuality }) {
     const detail = detailTexture();
-    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground);
-    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground);
+    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground, qualityLevel);
+    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground, qualityLevel);
+    onQuality?.push(level => { setTerrainQuality(farMat, level); setTerrainQuality(nearMat, level); });
     const hAt = (x, z) => near.contains(x, z, near.sp) ? near.at(x, z) : far.at(x, z);
     const nearLight = horizonLight(near, hAt, 4096);
     const farLight = horizonLight(far, (x, z) => far.at(x, z), 6400);

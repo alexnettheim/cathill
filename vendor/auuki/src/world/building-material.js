@@ -100,6 +100,11 @@ vec3 bTint = bLin(vBTint);
 if (bi_ == 0 || bi_ == 7) bAlb *= uBPlasterGain;
 vec3 bCol = bAlb * bTint * mix(1.0, bArm.r, 0.6);
 float bRough = bArm.g, bMetal = bArm.b, bFlat = 0.0;
+// Slate and corrugated metal photos are very dark (mean sRGB ~52 and ~88) and the scene has no
+// environment map, so metal reflects nothing: lift both to a dark grey that still reads darker
+// than the walls in full sun, and keep the metal mostly diffuse.
+if (bi_ == 4) bCol *= 2.6;
+if (bi_ == 5) { bCol = bAlb * sqrt(bTint) * 2.4 * mix(1.0, bArm.r, 0.6); bMetal = min(bMetal, 0.15); bRough = max(bRough, 0.45); }
 float seed = vBMat.w;
 int st = int(vBMat.z + 0.5);
 if (bWall && st >= 1 && st <= 3 && bi_ != 3 && length(vViewPosition) < uBWinDist) {

@@ -86,15 +86,37 @@ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.80, 0.80, 0.76) * (0.85 + 0.3 * 
     const shoulderMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, normalMap: gravel.normal, color: srgb(0xc8c2b6), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const skirtMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xa49a88), side: THREE.DoubleSide });
     {
+        const SX = new Float32Array(N), SZ = new Float32Array(N), KS = new Float32Array(N), W = 5;
+        for (let i = 0; i < N; i++) {
+            let sx = 0, sz = 0; for (let j = Math.max(0, i - W); j <= Math.min(N - 1, i + W); j++) { sx += TX[j]; sz += TZ[j]; }
+            const l = Math.hypot(sx, sz) || 1; SX[i] = sx / l; SZ[i] = sz / l;
+        }
+        for (let i = 0; i < N; i++) {   // signed curvature of the smoothed tangents, same sign convention as K
+            const a = Math.max(0, i - 3), b = Math.min(N - 1, i + 3);
+            let d = Math.atan2(SX[b], SZ[b]) - Math.atan2(SX[a], SZ[a]);
+            d = d > Math.PI ? d - 2 * Math.PI : d < -Math.PI ? d + 2 * Math.PI : d;
+            KS[i] = d / ((b - a) * STEP || 1);
+        }
         const pos = [], uv = [], rd = [], idx = [], sPos = [], sIdx = [], skirt = [], kIdx = [], sUv = [], kUv = [];
         for (let i = 0; i < N; i++) {
-            const rx = -TZ[i], rz = TX[i], y = Y[i] + 0.06;
-            pos.push(X[i] - rx * ROAD_HALF, y, Z[i] - rz * ROAD_HALF, X[i] + rx * ROAD_HALF, y, Z[i] + rz * ROAD_HALF);
+            // strips are offset along a smoothed normal (the 2 m route samples have kinks up to 30°,
+            // whose inner corners would fold the ribbon into a sawtooth notch), and on the inside of
+            // tight bends every offset is clamped to 85 % of the smoothed radius
+            const rx = -SZ[i], rz = SX[i], y = Y[i] + 0.06;
+            let kMax = 0; for (let j = Math.max(0, i - 3); j <= Math.min(N - 1, i + 3); j++) kMax = Math.max(kMax, Math.abs(KS[j]));
+            const lims = [-1, 1].map(sd => {
+                const inside = Math.sign(KS[i]) === sd && kMax > 1e-4;
+                return o => inside ? Math.max(2.4, Math.min(o, 0.85 / kMax)) : o;
+            });
+            const hl = lims[0](ROAD_HALF), hr = lims[1](ROAD_HALF);
+            pos.push(X[i] - rx * hl, y, Z[i] - rz * hl, X[i] + rx * hr, y, Z[i] + rz * hr);
             uv.push(ASPHALT_U0, i * STEP / 5.5, ASPHALT_U1, i * STEP / 5.5); rd.push(-ROAD_HALF, i * STEP, ROAD_HALF, i * STEP);
             for (const sd of [-1, 1]) {   // gravel shoulder, then a skirt down to the ground
-                const ex = X[i] + rx * ROAD_HALF * sd, ez = Z[i] + rz * ROAD_HALF * sd;
-                sPos.push(ex, y - 0.01, ez, ex + rx * sd * 0.9, y - 0.12, ez + rz * sd * 0.9);
-                skirt.push(ex + rx * sd * 0.9, y - 0.12, ez + rz * sd * 0.9, ex + rx * sd * 1.6, y - 4, ez + rz * sd * 1.6);
+                const lim = lims[(sd + 1) / 2], h = sd < 0 ? hl : hr;
+                const o1 = Math.max(lim(ROAD_HALF + 0.9), h + 0.05) - h, o2 = Math.max(lim(ROAD_HALF + 1.6), h + 0.1) - h;
+                const ex = X[i] + rx * h * sd, ez = Z[i] + rz * h * sd;
+                sPos.push(ex, y - 0.01, ez, ex + rx * sd * o1, y - 0.12, ez + rz * sd * o1);
+                skirt.push(ex + rx * sd * o1, y - 0.12, ez + rz * sd * o1, ex + rx * sd * o2, y - 4, ez + rz * sd * o2);
                 const v = i * STEP / 3;
                 sUv.push(0, v, 0.3, v); kUv.push(0, v, 1.3, v);
             }
