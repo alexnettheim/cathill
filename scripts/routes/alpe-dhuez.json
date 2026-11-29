@@ -1,0 +1,9 @@
+{
+  "id": "alpe-dhuez",
+  "name": "Alpe d'Huez",
+  "subtitle": "Bourg-d'Oisans → Huez · D211",
+  "start": "Bourg-d'Oisans",
+  "finish": "Alpe d'Huez",
+  "profile": "bicycle",
+  "waypoints": [[6.0306, 45.0556], [6.0450, 45.0730], [6.0650, 45.0900]]
+}

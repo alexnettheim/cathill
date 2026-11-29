@@ -1,0 +1,464 @@
+#!/usr/bin/env node
+// Builds a CATHILL World route pack: one binary file holding the road centreline, its elevation
+// profile, a detailed terrain corridor (road bench carved in), a wide backdrop terrain, a landcover
+// raster, building footprints, side roads, rivers and place names.
+//
+//   node scripts/build-route.js scripts/routes/alpe-dhuez.json [--no-osm | --osm-file=export.json] [--out=dir]
+//
+// Data: route geometry from OSRM (bicycle) or a GPX file; elevation from AWS Terrain Tiles
+// (Terrarium encoding); features from OpenStreetMap via Overpass (ODbL; attribution required).
+// Downloads are cached under scripts/.cache so rebuilding is offline and polite to public servers.
+
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const zlib = require("zlib");
+const crypto = require("crypto");
+
+const ROOT = path.resolve(__dirname, "..");
+const CACHE = path.join(__dirname, ".cache");
+const OUT_DIR = path.join(ROOT, "vendor/auuki/src/world/routes");
+const R_EARTH = 6378137;
+
+// ───────────── utilities ─────────────
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const log = (...a) => console.log("[route]", ...a);
+
+async function cachedFetch(url, { body, ext = "bin" } = {}) {
+  fs.mkdirSync(CACHE, { recursive: true });
+  const key = crypto.createHash("sha1").update(url + (body || "")).digest("hex").slice(0, 20);
+  const file = path.join(CACHE, `${key}.${ext}`);
+  if (fs.existsSync(file)) return fs.readFileSync(file);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, body ? {
+        method: "POST", body: new URLSearchParams({ data: body }),
+        headers: { "User-Agent": "cathill-route-builder/1.0" },
+      } : { headers: { "User-Agent": "cathill-route-builder/1.0" } });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(file, buf);
+      return buf;
+    } catch (err) {
+      if (attempt >= 4) throw err;
+      log(`retry ${attempt} ${url.slice(0, 80)}: ${err.message}`);
+      await new Promise(r => setTimeout(r, 1500 * attempt * attempt));
+    }
+  }
+}
+
+// Minimal PNG decoder: 8-bit RGB/RGBA, non-interlaced (what Terrarium tiles use).
+function decodePNG(buf) {
+  let p = 8, w = 0, h = 0, ct = 0; const idat = [];
+  while (p < buf.length) {
+    const len = buf.readUInt32BE(p), type = buf.toString("ascii", p + 4, p + 8), data = buf.subarray(p + 8, p + 8 + len);
+    if (type === "IHDR") {
+      w = data.readUInt32BE(0); h = data.readUInt32BE(4); ct = data[9];
+      if (data[8] !== 8 || (ct !== 2 && ct !== 6) || data[12] !== 0) throw new Error("unsupported PNG");
+    } else if (type === "IDAT") idat.push(data);
+    else if (type === "IEND") break;
+    p += 12 + len;
+  }
+  const bpp = ct === 6 ? 4 : 3, stride = w * bpp, raw = zlib.inflateSync(Buffer.concat(idat));
+  const out = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)], src = y * (stride + 1) + 1, dst = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[dst + x - bpp] : 0, b = y ? out[dst - stride + x] : 0, c = (x >= bpp && y) ? out[dst - stride + x - bpp] : 0;
+      let v = raw[src + x];
+      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c); v += (pa <= pb && pa <= pc) ? a : pb <= pc ? b : c; }
+      out[dst + x] = v & 255;
+    }
+  }
+  return { w, h, bpp, data: out };
+}
+
+// ───────────── projection (local tangent plane; x = east, z = south, metres) ─────────────
+function makeProjection(lon0, lat0) {
+  const k = Math.PI / 180, cos0 = Math.cos(lat0 * k);
+  return {
+    lon0, lat0,
+    toLocal: (lon, lat) => [(lon - lon0) * k * R_EARTH * cos0, -(lat - lat0) * k * R_EARTH],
+    toLonLat: (x, z) => [lon0 + x / (k * R_EARTH * cos0), lat0 - z / (k * R_EARTH)],
+  };
+}
+
+// ───────────── elevation (Terrarium tiles) ─────────────
+const lon2t = (lon, z) => (lon + 180) / 360 * 2 ** z;
+const lat2t = (lat, z) => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z; };
+
+async function makeElevation(bboxLL, zoom) {
+  const [w, s, e, n] = bboxLL;
+  const tx0 = Math.floor(lon2t(w, zoom)), tx1 = Math.floor(lon2t(e, zoom));
+  const ty0 = Math.floor(lat2t(n, zoom)), ty1 = Math.floor(lat2t(s, zoom));
+  const tiles = new Map();
+  const jobs = [];
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) jobs.push([tx, ty]);
+  log(`elevation z${zoom}: ${jobs.length} tiles`);
+  for (let i = 0; i < jobs.length; i += 6) {
+    await Promise.all(jobs.slice(i, i + 6).map(async ([tx, ty]) => {
+      const png = decodePNG(await cachedFetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${tx}/${ty}.png`, { ext: "png" }));
+      const hts = new Float32Array(256 * 256);
+      for (let k = 0; k < 256 * 256; k++) { const o = k * png.bpp; hts[k] = png.data[o] * 256 + png.data[o + 1] + png.data[o + 2] / 256 - 32768; }
+      tiles.set(`${tx}/${ty}`, hts);
+    }));
+  }
+  const px = (tx, ty) => {   // global pixel fetch, clamped to the fetched tile range
+    const gx = clamp(tx, tx0 * 256, tx1 * 256 + 255), gy = clamp(ty, ty0 * 256, ty1 * 256 + 255);
+    return tiles.get(`${gx >> 8}/${gy >> 8}`)[(gy & 255) * 256 + (gx & 255)];
+  };
+  return (lon, lat) => {    // bilinear on pixel centres
+    const fx = lon2t(lon, zoom) * 256 - 0.5, fy = lat2t(lat, zoom) * 256 - 0.5;
+    const ix = Math.floor(fx), iy = Math.floor(fy), u = fx - ix, v = fy - iy;
+    return lerp(lerp(px(ix, iy), px(ix + 1, iy), u), lerp(px(ix, iy + 1), px(ix + 1, iy + 1), u), v);
+  };
+}
+
+// ───────────── route geometry ─────────────
+async function loadRoute(cfg, cfgDir) {
+  if (cfg.gpx) {
+    const xml = fs.readFileSync(path.resolve(cfgDir, cfg.gpx), "utf8");
+    const pts = [...xml.matchAll(/<(?:trkpt|rtept)\b[^>]*?lat="([-\d.]+)"[^>]*?lon="([-\d.]+)"|<(?:trkpt|rtept)\b[^>]*?lon="([-\d.]+)"[^>]*?lat="([-\d.]+)"/g)]
+      .map(m => m[1] ? [+m[2], +m[1]] : [+m[3], +m[4]]);
+    if (pts.length < 2) throw new Error("GPX has no track points");
+    return pts;
+  }
+  const coords = cfg.waypoints.map(p => p.join(",")).join(";");
+  const url = `https://router.project-osrm.org/route/v1/${cfg.profile || "bicycle"}/${coords}?overview=full&geometries=geojson`;
+  const json = JSON.parse((await cachedFetch(url, { ext: "json" })).toString());
+  if (json.code !== "Ok") throw new Error(`OSRM: ${json.code}`);
+  return json.routes[0].geometry.coordinates;
+}
+
+// Centripetal-ish Catmull-Rom through the OSM nodes, resampled to a fixed arc-length step.
+function resample(P, step) {
+  const cr = (p0, p1, p2, p3, t) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  const dense = [];
+  for (let i = 0; i < P.length - 1; i++) {
+    const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)];
+    const n = Math.max(1, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 1.0));
+    for (let k = 0; k < n; k++) { const t = k / n; dense.push([cr(p0[0], p1[0], p2[0], p3[0], t), cr(p0[1], p1[1], p2[1], p3[1], t)]); }
+  }
+  dense.push(P[P.length - 1]);
+  const s = [0]; for (let i = 1; i < dense.length; i++) s.push(s[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
+  const L = s[s.length - 1], n = Math.floor(L / step) + 1, X = new Float32Array(n), Z = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++) {
+    const si = i * step; while (j < dense.length - 2 && s[j + 1] < si) j++;
+    const t = clamp((si - s[j]) / ((s[j + 1] - s[j]) || 1), 0, 1);
+    X[i] = lerp(dense[j][0], dense[j + 1][0], t); Z[i] = lerp(dense[j][1], dense[j + 1][1], t);
+  }
+  return { X, Z, n, length: (n - 1) * step };
+}
+
+function dedupe(P) { // drop consecutive duplicates in local metres (OSRM repeats waypoint nodes)
+  return P.filter((p, i) => !i || Math.hypot(p[0] - P[i - 1][0], p[1] - P[i - 1][1]) > 0.05);
+}
+
+// ───────────── OSM features ─────────────
+async function fetchOSM(bboxFar, bboxNear) {
+  const b = ([w, s, e, n]) => `${s},${w},${n},${e}`;
+  const F = b(bboxFar), N = b(bboxNear);
+  const q = `[out:json][timeout:240];
+(
+  way["landuse"](${F}); relation["landuse"]["type"="multipolygon"](${F});
+  way["natural"](${F}); relation["natural"]["type"="multipolygon"](${F});
+  way["leisure"~"park|pitch|golf_course"](${N});
+  way["waterway"~"^(river|stream|canal)$"](${F});
+  way["building"](${N}); relation["building"]["type"="multipolygon"](${N});
+  way["highway"](${N});
+  way["aerialway"](${N});
+  node["place"~"^(town|village|hamlet|suburb)$"](${F});
+  node["natural"="peak"]["name"](${F});
+);
+out geom qt;`;
+  const buf = await cachedFetch("https://overpass-api.de/api/interpreter", { body: q, ext: "json" });
+  return JSON.parse(buf.toString()).elements;
+}
+
+// Landcover classes (renderer must match): order is paint priority, low → high.
+const LC = { grass: 0, forest: 1, rock: 2, water: 3, urban: 4, farm: 5, snow: 6, scrub: 7 };
+const PRIORITY = [LC.grass, LC.farm, LC.scrub, LC.urban, LC.forest, LC.snow, LC.rock, LC.water];
+function classify(t = {}) {
+  const lu = t.landuse, na = t.natural;
+  if (na === "water" || lu === "reservoir" || lu === "basin" || t.waterway === "riverbank") return LC.water;
+  if (na === "glacier") return LC.snow;
+  if (["bare_rock", "scree", "shingle", "stone", "rock", "sand"].includes(na) || lu === "quarry") return LC.rock;
+  if (na === "wood" || lu === "forest") return LC.forest;
+  if (["residential", "commercial", "retail", "industrial", "garages", "construction", "railway", "religious", "cemetery"].includes(lu)) return LC.urban;
+  if (["farmland", "orchard", "vineyard", "allotments", "farmyard"].includes(lu)) return LC.farm;
+  if (["scrub", "heath", "fell"].includes(na)) return LC.scrub;
+  if (["grassland", "meadow"].includes(na) || ["meadow", "grass", "recreation_ground", "village_green"].includes(lu) || t.leisure) return LC.grass;
+  return -1;
+}
+
+// Join member ways of a multipolygon into closed rings.
+function joinRings(ways) {
+  const rings = [], open = ways.map(w => w.slice()).filter(w => w.length > 1);
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
+  while (open.length) {
+    let ring = open.shift();
+    let grew = true;
+    while (!same(ring[0], ring[ring.length - 1]) && grew) {
+      grew = false;
+      for (let i = 0; i < open.length; i++) {
+        const w = open[i], end = ring[ring.length - 1];
+        if (same(w[0], end)) ring = ring.concat(w.slice(1));
+        else if (same(w[w.length - 1], end)) ring = ring.concat(w.slice().reverse().slice(1));
+        else continue;
+        open.splice(i, 1); grew = true; break;
+      }
+    }
+    if (ring.length > 3) rings.push(ring);
+  }
+  return rings;
+}
+
+// Even-odd scanline fill of a set of rings (local metres) into a grid.
+function fillRings(grid, rings, value) {
+  const { x0, z0, sp, nx, nz, data } = grid;
+  let zmin = Infinity, zmax = -Infinity;
+  for (const r of rings) for (const p of r) { zmin = Math.min(zmin, p[1]); zmax = Math.max(zmax, p[1]); }
+  const j0 = Math.max(0, Math.ceil((zmin - z0) / sp)), j1 = Math.min(nz - 1, Math.floor((zmax - z0) / sp));
+  for (let j = j0; j <= j1; j++) {
+    const z = z0 + j * sp, xs = [];
+    for (const r of rings) for (let k = 0; k < r.length - 1; k++) {
+      const a = r[k], b = r[k + 1];
+      if ((a[1] <= z) !== (b[1] <= z)) xs.push(a[0] + (z - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const i0 = Math.max(0, Math.ceil((xs[k] - x0) / sp)), i1 = Math.min(nx - 1, Math.floor((xs[k + 1] - x0) / sp));
+      for (let i = i0; i <= i1; i++) data[j * nx + i] = value;
+    }
+  }
+}
+
+function buildingHeight(t) {
+  const h = parseFloat(t.height); if (h > 0) return clamp(h, 2.5, 120);
+  const lv = parseFloat(t["building:levels"]); if (lv > 0) return clamp(lv * 3 + 1, 3, 120);
+  return { garage: 3, garages: 3, shed: 3, hut: 3, roof: 4, church: 14, apartments: 13, hotel: 14 }[t.building] || 7;
+}
+
+// ───────────── main ─────────────
+async function main() {
+  const args = process.argv.slice(2);
+  const cfgPath = args.find(a => !a.startsWith("--"));
+  if (!cfgPath) { console.error("usage: build-route.js <route.json> [--no-osm | --osm-file=overpass.json] [--out=dir]"); process.exit(1); }
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  const STEP = 2, NEAR_SP = cfg.corridorSpacing || 8, NEAR_MARGIN = cfg.corridorMargin || 900;
+  const FAR_SIZE = cfg.farSize || 16000, FAR_SP = cfg.farSpacing || 50;
+
+  // 1. route → local metres → smooth 2 m centreline
+  const ll = await loadRoute(cfg, path.dirname(cfgPath));
+  const proj = makeProjection(ll[0][0], ll[0][1]);
+  const R = resample(dedupe(ll.map(p => proj.toLocal(p[0], p[1]))), STEP);
+  log(`route ${cfg.id}: ${ll.length} nodes, ${(R.length / 1000).toFixed(2)} km`);
+
+  let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
+  for (let i = 0; i < R.n; i++) { bx0 = Math.min(bx0, R.X[i]); bx1 = Math.max(bx1, R.X[i]); bz0 = Math.min(bz0, R.Z[i]); bz1 = Math.max(bz1, R.Z[i]); }
+  const near = { x0: Math.floor((bx0 - NEAR_MARGIN) / NEAR_SP) * NEAR_SP, z0: Math.floor((bz0 - NEAR_MARGIN) / NEAR_SP) * NEAR_SP, sp: NEAR_SP };
+  near.nx = Math.ceil((bx1 + NEAR_MARGIN - near.x0) / NEAR_SP) + 1; near.nz = Math.ceil((bz1 + NEAR_MARGIN - near.z0) / NEAR_SP) + 1;
+  const cx = (bx0 + bx1) / 2, cz = (bz0 + bz1) / 2;
+  const farHalf = Math.max(FAR_SIZE / 2, (bx1 - bx0) / 2 + NEAR_MARGIN + 3000, (bz1 - bz0) / 2 + NEAR_MARGIN + 3000);
+  const far = { x0: Math.round((cx - farHalf) / FAR_SP) * FAR_SP, z0: Math.round((cz - farHalf) / FAR_SP) * FAR_SP, sp: FAR_SP };
+  far.nx = far.nz = Math.ceil(2 * farHalf / FAR_SP) + 1;
+  const bboxLL = g => { const a = proj.toLonLat(g.x0, g.z0 + (g.nz - 1) * g.sp), b = proj.toLonLat(g.x0 + (g.nx - 1) * g.sp, g.z0); return [a[0], a[1], b[0], b[1]]; };
+  const nearLL = bboxLL(near), farLL = bboxLL(far);
+
+  // 2. elevation samplers
+  const eNear = await makeElevation(nearLL, cfg.nearZoom || 14);
+  const eFar = await makeElevation(farLL, cfg.farZoom || 11);
+  const hNear = (x, z) => { const [lo, la] = proj.toLonLat(x, z); return eNear(lo, la); };
+  const hFar = (x, z) => { const [lo, la] = proj.toLonLat(x, z); return eFar(lo, la); };
+
+  // 3. OSM features (optional)
+  let osm = null;
+  const osmFile = args.find(a => a.startsWith("--osm-file="))?.slice(11);
+  if (osmFile) { osm = JSON.parse(fs.readFileSync(osmFile, "utf8")).elements; log(`osm (file): ${osm.length} elements`); }
+  else if (!args.includes("--no-osm")) {
+    try { osm = await fetchOSM(farLL, nearLL); log(`osm: ${osm.length} elements`); }
+    catch (err) { log(`osm unavailable (${err.message}); using procedural landcover`); }
+  }
+  const toL = g => g.map(p => proj.toLocal(p.lon, p.lat));
+
+  // 4. road elevation profile with bridges/tunnels bridged, then smoothed
+  const Y = new Float32Array(R.n);
+  for (let i = 0; i < R.n; i++) Y[i] = hNear(R.X[i], R.Z[i]);
+  const structure = new Uint8Array(R.n); // 1 = bridge, 2 = tunnel
+  if (osm) {
+    const segs = [];
+    for (const el of osm) if (el.type === "way" && el.tags?.highway && (el.tags.bridge || el.tags.tunnel) && el.geometry)
+      segs.push({ kind: el.tags.tunnel && el.tags.tunnel !== "no" ? 2 : 1, pts: toL(el.geometry) });
+    for (let i = 0; i < R.n; i++) for (const s of segs) for (let k = 0; k < s.pts.length - 1; k++) {
+      const [ax, az] = s.pts[k], [bx, bz] = s.pts[k + 1], dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      const t = clamp(((R.X[i] - ax) * dx + (R.Z[i] - az) * dz) / l2, 0, 1);
+      if (Math.hypot(ax + dx * t - R.X[i], az + dz * t - R.Z[i]) < 4) structure[i] = s.kind;
+    }
+    for (let i = 0; i < R.n; i++) if (structure[i]) {
+      let j = i; while (j < R.n - 1 && structure[j + 1]) j++;
+      const a = Math.max(0, i - 3), b = Math.min(R.n - 1, j + 3);
+      for (let k = a; k <= b; k++) Y[k] = lerp(Y[a], Y[b], (k - a) / ((b - a) || 1));
+      i = j;
+    }
+  }
+  const gauss = (arr, sigma) => { // sigma in samples
+    const r = Math.ceil(sigma * 3), w = []; for (let k = -r; k <= r; k++) w.push(Math.exp(-k * k / (2 * sigma * sigma)));
+    const out = new Float32Array(arr.length);
+    for (let i = 0; i < arr.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const q = clamp(i + k, 0, arr.length - 1); s += arr[q] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
+    return out;
+  };
+  // DEM pixels straddle the road where it is cut across a slope, so the raw profile is noisy. Smooth
+  // it, then limit grade (real paved climbs rarely exceed ~15 % over 20 m) while keeping total gain.
+  let Ys = gauss(Y, (cfg.profileSmoothM || 70) / STEP);
+  const maxGrade = cfg.maxGrade || 0.13, win = Math.round(10 / STEP);
+  for (let pass = 0; pass < 200; pass++) {
+    let changed = false;
+    for (let i = win; i < R.n; i += 1) {
+      const g = (Ys[i] - Ys[i - win]) / (win * STEP);
+      if (Math.abs(g) > maxGrade) {
+        const excess = (Math.abs(g) - maxGrade) * win * STEP * Math.sign(g) / 2;
+        Ys[i] -= excess; Ys[i - win] += excess; changed = true;
+      }
+    }
+    if (!changed) break;
+    Ys = gauss(Ys, 2);
+  }
+
+  // 5. near terrain with the road bench carved in
+  const nN = near.nx * near.nz, HN = new Float32Array(nN);
+  for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) HN[j * near.nx + i] = hNear(near.x0 + i * NEAR_SP, near.z0 + j * NEAR_SP);
+  const dNear = new Float32Array(nN).fill(1e9), yNear = new Float32Array(nN), cap = new Float32Array(nN).fill(1e9);
+  const RAD = 45, rc = Math.ceil(RAD / NEAR_SP);
+  for (let k = 0; k < R.n; k++) {
+    const ci = Math.round((R.X[k] - near.x0) / NEAR_SP), cj = Math.round((R.Z[k] - near.z0) / NEAR_SP);
+    for (let b = -rc; b <= rc; b++) for (let a = -rc; a <= rc; a++) {
+      const i = ci + a, j = cj + b; if (i < 0 || j < 0 || i >= near.nx || j >= near.nz) continue;
+      const q = j * near.nx + i, d = Math.hypot(near.x0 + i * NEAR_SP - R.X[k], near.z0 + j * NEAR_SP - R.Z[k]);
+      if (d < dNear[q]) { dNear[q] = d; yNear[q] = Ys[k]; }
+      if (d < 42 && !structure[k]) cap[q] = Math.min(cap[q], Ys[k] - 0.6 + Math.max(0, d - 8) * 0.3);
+    }
+  }
+  for (let q = 0; q < nN; q++) {
+    if (dNear[q] > RAD) continue;
+    let h = lerp(yNear[q] - 0.3, HN[q], sstep(5, 26, dNear[q]));
+    // Inside a road's own bench the road wins; further out, stay below a 30 % cut from every nearby
+    // branch so stacked hairpins don't bury each other (a retaining wall appears between them).
+    if (dNear[q] > 9) h = Math.min(h, cap[q]); else if (dNear[q] <= 5.5) h = yNear[q] - 0.3;
+    HN[q] = h;
+  }
+
+  // 6. far terrain
+  const nF = far.nx * far.nz, HF = new Float32Array(nF);
+  for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) HF[j * far.nx + i] = hFar(far.x0 + i * FAR_SP, far.z0 + j * FAR_SP);
+
+  // 7. landcover rasters
+  const lcNear = { ...near, data: new Uint8Array(nN) }, lcFar = { ...far, data: new Uint8Array(nF) };
+  const buildings = [], roads = [], rivers = [], places = [], peaks = [];
+  if (osm) {
+    const areas = [];
+    for (const el of osm) {
+      const t = el.tags || {};
+      if (el.type === "way" && el.geometry) {
+        const g = el.geometry, closed = g.length > 3 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
+        if (t.building && closed) {
+          const pts = toL(g).slice(0, -1);
+          buildings.push({ pts, h: buildingHeight(t), roof: t["roof:shape"] || (pts.length <= 6 && buildingHeight(t) < 16 ? "gabled" : "flat"), kind: t.building });
+          continue;
+        }
+        if (t.highway && !t.area) {
+          const w = { motorway: 10, trunk: 9, primary: 7.5, secondary: 6.5, tertiary: 6, unclassified: 4.5, residential: 5, service: 3.5, living_street: 4, track: 3, path: 1.5, footway: 1.6, cycleway: 2.5, steps: 1.5, bridleway: 1.5 }[t.highway];
+          if (w) roads.push({ pts: toL(g), w, kind: t.highway, bridge: !!t.bridge && t.bridge !== "no", tunnel: !!t.tunnel && t.tunnel !== "no" });
+          continue;
+        }
+        if (t.waterway) { rivers.push({ pts: toL(g), w: t.waterway === "river" ? 14 : t.waterway === "canal" ? 8 : 3 }); continue; }
+        const c = classify(t);
+        if (c >= 0 && closed) areas.push({ c, rings: [toL(g)] });
+      } else if (el.type === "relation" && el.members) {
+        const c = classify(el.tags); if (c < 0 && !el.tags?.building) continue;
+        const rings = joinRings(el.members.filter(m => m.type === "way" && m.geometry).map(m => toL(m.geometry)));
+        if (el.tags.building) { for (const r of rings.slice(0, 1)) buildings.push({ pts: r.slice(0, -1), h: buildingHeight(el.tags), roof: "flat", kind: el.tags.building }); continue; }
+        if (rings.length) areas.push({ c, rings });
+      } else if (el.type === "node") {
+        const [x, z] = proj.toLocal(el.lon, el.lat);
+        if (t.place) places.push({ name: t.name || "", kind: t.place, x: +x.toFixed(1), z: +z.toFixed(1) });
+        else if (t.natural === "peak") peaks.push({ name: t.name, x: +x.toFixed(1), z: +z.toFixed(1), ele: parseFloat(t.ele) || null });
+      }
+    }
+    for (const c of PRIORITY) for (const a of areas) if (a.c === c) { fillRings(lcNear, a.rings, c); fillRings(lcFar, a.rings, c); }
+    log(`landcover areas ${areas.length}, buildings ${buildings.length}, roads ${roads.length}, rivers ${rivers.length}`);
+  } else {
+    // procedural fallback: forests by noise below treeline on gentle slopes, rock on steep ground and high up
+    const hash = (x, y) => { let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+    const vn = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), u = x - xi, v = y - yi, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v); return lerp(lerp(hash(xi, yi), hash(xi + 1, yi), a), lerp(hash(xi, yi + 1), hash(xi + 1, yi + 1), a), b); };
+    const fill = (g, H) => { for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
+      const x = g.x0 + i * g.sp, z = g.z0 + j * g.sp, h = H[j * g.nx + i];
+      const sl = (Math.abs(H[j * g.nx + Math.min(g.nx - 1, i + 1)] - H[j * g.nx + Math.max(0, i - 1)]) + Math.abs(H[Math.min(g.nz - 1, j + 1) * g.nx + i] - H[Math.max(0, j - 1) * g.nx + i])) / (4 * g.sp);
+      const n = vn(x / 260, z / 260) * 0.7 + vn(x / 70, z / 70) * 0.3;
+      g.data[j * g.nx + i] = sl > 1.2 || h > 2500 + n * 200 ? LC.rock : h > 2900 ? LC.snow : (n > 0.4 && h < 1750 + n * 250 && sl < 1.0) ? LC.forest : LC.grass;
+    } };
+    fill(lcNear, HN); fill(lcFar, HF);
+  }
+
+  // 8. drape-free attributes: building bases from the carved terrain
+  const sampleNear = (x, z) => {
+    const fx = clamp((x - near.x0) / NEAR_SP, 0, near.nx - 1.001), fz = clamp((z - near.z0) / NEAR_SP, 0, near.nz - 1.001);
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, a = j * near.nx + i;
+    return lerp(lerp(HN[a], HN[a + 1], u), lerp(HN[a + near.nx], HN[a + near.nx + 1], u), v);
+  };
+  const inNear = (x, z) => x > near.x0 && z > near.z0 && x < near.x0 + (near.nx - 1) * NEAR_SP && z < near.z0 + (near.nz - 1) * NEAR_SP;
+  const bOut = buildings.filter(b => b.pts.length >= 3 && b.pts.every(p => inNear(p[0], p[1]))).map(b => {
+    const base = b.pts.reduce((m, p) => Math.min(m, sampleNear(p[0], p[1])), Infinity);
+    return { p: b.pts.flat().map(v => +v.toFixed(1)), y: +base.toFixed(2), h: +b.h.toFixed(1), r: b.roof === "flat" ? 0 : 1 };
+  });
+
+  // 9. encode
+  let hMin = Infinity, hMax = -Infinity;
+  for (const H of [HN, HF]) for (let q = 0; q < H.length; q++) { hMin = Math.min(hMin, H[q]); hMax = Math.max(hMax, H[q]); }
+  const qBase = Math.floor(hMin) - 5, qMax = hMax;
+  const qScale = (qMax - qBase) * 10 < 65535 ? 10 : 65535 / (qMax - qBase + 1);
+  const q16 = H => Uint16Array.from(H, h => Math.round((h - qBase) * qScale));
+  const round1 = pts => pts.flat().map(v => +v.toFixed(1));
+  const meta = {
+    format: "cathill-route", version: 1, id: cfg.id, name: cfg.name, subtitle: cfg.subtitle || "",
+    origin: { lon: proj.lon0, lat: proj.lat0 }, axes: "x=east z=south y=up, metres",
+    route: { step: STEP, n: R.n, length: R.length, start: { name: cfg.start || "" }, finish: { name: cfg.finish || "" } },
+    near: { x0: near.x0, z0: near.z0, sp: NEAR_SP, nx: near.nx, nz: near.nz },
+    far: { x0: far.x0, z0: far.z0, sp: FAR_SP, nx: far.nx, nz: far.nz },
+    height: { base: qBase, scale: qScale },
+    landcover: { classes: LC, source: osm ? "openstreetmap" : "procedural" },
+    buildings: bOut,
+    roads: roads.map(r => ({ p: round1(r.pts), w: r.w, k: r.kind, b: r.bridge ? 1 : 0, t: r.tunnel ? 1 : 0 })),
+    rivers: rivers.map(r => ({ p: round1(r.pts), w: r.w })),
+    places, peaks,
+    attribution: [
+      osm ? "Map data © OpenStreetMap contributors (ODbL)" : null,
+      "Elevation: AWS Terrain Tiles (Mapzen Terrarium; SRTM, EU-DEM and others)",
+      cfg.gpx ? null : "Route: OSRM",
+    ].filter(Boolean),
+    builtAt: new Date().toISOString().slice(0, 10),
+  };
+  const sections = [
+    ["routeX", R.X], ["routeZ", R.Z], ["routeY", Ys], ["routeStructure", structure],
+    ["nearH", q16(HN)], ["nearLC", lcNear.data], ["farH", q16(HF)], ["farLC", lcFar.data],
+  ];
+  let off = 0; meta.sections = {};
+  for (const [name, arr] of sections) { off = Math.ceil(off / 4) * 4; meta.sections[name] = { type: arr.constructor.name, offset: off, length: arr.length }; off += arr.byteLength; }
+  const json = Buffer.from(JSON.stringify(meta));
+  const head = Buffer.alloc(8); head.write("CHRT", 0, "ascii"); head.writeUInt32LE(json.length, 4);
+  const jsonPadded = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 32)]);
+  const bin = Buffer.alloc(off);
+  for (const [name, arr] of sections) Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).copy(bin, meta.sections[name].offset);
+  const outDir = args.find(a => a.startsWith("--out="))?.slice(6) || OUT_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, `${cfg.id}.pack`);
+  fs.writeFileSync(outFile, Buffer.concat([head, jsonPadded, bin]));
+  const gain = Ys[R.n - 1] - Ys[0];
+  log(`profile ${Ys[0].toFixed(0)} → ${Ys[R.n - 1].toFixed(0)} m (${gain >= 0 ? "+" : ""}${gain.toFixed(0)} m, ${(gain / R.length * 100).toFixed(1)} % avg)`);
+  log(`near ${near.nx}×${near.nz} @ ${NEAR_SP} m, far ${far.nx}×${far.nz} @ ${FAR_SP} m`);
+  log(`wrote ${path.relative(ROOT, outFile)} (${(fs.statSync(outFile).size / 1048576).toFixed(2)} MB)`);
+}
+
+main().catch(err => { console.error(err); process.exit(1); });

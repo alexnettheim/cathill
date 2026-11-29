@@ -1512,6 +1512,8 @@ class VirtualState extends MetaProp {
     onWeight(weight) {
         this.riderWeight = weight;
         this.systemWeight = this.riderWeight + this.equipmentWeight;
+        // CATHILL: the speed model reads this.mass; keep it in sync with the rider's weight.
+        this.mass = this.systemWeight;
     }
     onStarted() {
         this.lastUpdate = Date.now();
