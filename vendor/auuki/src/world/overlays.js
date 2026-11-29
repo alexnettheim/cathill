@@ -5,12 +5,14 @@
 import * as THREE from 'three';
 import { srgb } from './util.js';
 import { roadSurfaces, untile, ASPHALT_U0, ASPHALT_U1 } from './road.js';
+import { WATER_GLSL, sharedDetailTexture } from './terrain.js';
+import { WORLD_TIME } from './sky.js';
 
 const SEG = 12;   // m, max spacing of draped vertices so the ribbon follows the ground between OSM nodes
 
 export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoad }) {
     const ribbons = (list, mat, lift, maxW, tile, seg = SEG, skipRoute = false) => {
-        const p = [], uv = [], ix = [];
+        const p = [], uv = [], ix = [], rib = [];
         for (const r of list) {
             const src = r.p, w = Math.min(maxW, r.w) / 2; if (src.length < 4) continue;
             // densify
@@ -43,7 +45,7 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoa
                     const px = x - dz * w * sd, pz = z + dx * w * sd;
                     // the higher of edge and centre ground keeps the strip out of the slope on side-hills
                     p.push(px, Math.max(groundAt(px, pz), groundAt(x, z) - w * 0.15) + lift, pz);
-                    uv.push(ASPHALT_U0 + (ASPHALT_U1 - ASPHALT_U0) * (sd + 1) / 2, along / tile);
+                    uv.push(ASPHALT_U0 + (ASPHALT_U1 - ASPHALT_U0) * (sd + 1) / 2, along / tile); rib.push((sd + 1) / 2);
                 }
                 if (k) { const q = base + (k - 1) * 2; ix.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
             }
@@ -53,6 +55,7 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoa
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
         g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        g.setAttribute('aRib', new THREE.Float32BufferAttribute(rib, 1));
         g.setIndex(ix); g.computeVertexNormals();
         const m = new THREE.Mesh(g, mat); m.receiveShadow = true; scene.add(m);
     };
@@ -66,5 +69,19 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoa
     const inCorr = r => r.p.length >= 4 && near.contains(r.p[0], r.p[1]);
     ribbons((meta.roads || []).filter(r => inCorr(r) && !r.t && !['path', 'footway', 'steps', 'bridleway', 'track'].includes(r.k)), roadMat, 0.12, 9, 4, SEG, true);
     ribbons((meta.roads || []).filter(r => inCorr(r) && ['path', 'footway', 'track', 'bridleway'].includes(r.k)), pathMat, 0.1, 3, 3, SEG, true);
-    ribbons((meta.rivers || []), new THREE.MeshLambertMaterial({ color: srgb(0x4f7f99), ...po }), 0.35, 20, 4, 1e9);   // rivers: OSM nodes only, as before
+    // rivers: dark blue-green water with rippled sky sheen, sun glint and lighter foamy banks
+    const waterMat = new THREE.MeshLambertMaterial({ color: srgb(0x1d4a52), ...po });
+    waterMat.onBeforeCompile = sh => {
+        sh.uniforms.uTime = WORLD_TIME; sh.uniforms.uDetail = { value: sharedDetailTexture() };
+        sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', '#include <common>\nattribute float aRib;\nvarying float vRib;\nvarying vec3 vWPos;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRib = aRib;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+        sh.fragmentShader = sh.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying float vRib;\nvarying vec3 vWPos;\nuniform float uTime;\nuniform sampler2D uDetail;\n' + WATER_GLSL)
+            .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+                `vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;
+float bank = abs(vRib - 0.5) * 2.0;
+outgoingLight = waterShade(outgoingLight, vWPos, uTime, uDetail, 1.0, smoothstep(0.72, 0.98, bank) * (1.0 - smoothstep(150.0, 600.0, length(vWPos - cameraPosition))));`);
+    };
+    ribbons((meta.rivers || []), waterMat, 0.35, 20, 4, 1e9);   // rivers: OSM nodes only, as before   // rivers: OSM nodes only, as before
 }
