@@ -1,5 +1,5 @@
 // Dev helper: screenshot the Ride page with the 3D world on. Serve dist on :4173 first.
-// usage: SHOT_DIR=/some/dir node scripts/world-screenshot.js <distance_m> <camera 0..3> <name> [width] [height]
+// usage: [BASE_URL=http://127.0.0.1:4173] SHOT_DIR=/some/dir node scripts/world-screenshot.js <distance_m> <camera 0..3> <name> [width] [height]
 const { chromium } = require('playwright');
 (async () => {
   const [,, dist = '6000', cam = '0', out = 'w2', w = '1440', h = '900'] = process.argv;
@@ -8,10 +8,10 @@ const { chromium } = require('playwright');
   await ctx.addInitScript(c => localStorage.setItem('cathill-world:v1', JSON.stringify({ enabled: true, route: 'alpe-dhuez', camera: +c, gps: false })), cam);
   const p = await ctx.newPage();
   p.on('pageerror', e => console.log('PAGEERR', e.message));
-  await p.goto('http://127.0.0.1:4173/ride/index.html?world-sim');
+  await p.goto((process.env.BASE_URL || 'http://127.0.0.1:4173') + '/ride/index.html?world-sim');
   await p.waitForFunction(() => window.__cathillWorld, null, { timeout: 120000 });
   await p.evaluate(() => document.querySelector('compatibility-check')?.remove());
-  await p.click('#watch-start');
+  await p.evaluate(() => document.querySelector('#watch-start').click());
   await p.waitForTimeout(1500);
   await p.evaluate(d => window.dispatchEvent(new CustomEvent('distance', { detail: { data: +d } })), dist);
   await p.waitForTimeout(5000);

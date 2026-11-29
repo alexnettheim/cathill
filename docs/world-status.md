@@ -37,22 +37,24 @@ fps must be judged by budgets (draw calls < ~400, triangles < ~1.5 M visible, sh
   path-style: `https://s3.us-west-2.amazonaws.com/overturemaps-us-west-2/release/2026-11-18.0/...`).
 - Blocked: overpass-api.de (allowed but never connects), jsdelivr/unpkg, polyhaven, ambientcg, OSM API.
 - Node `fetch` needs `NODE_USE_ENV_PROXY=1`.
-- **git push is blocked** (Claude GitHub App lacks access to alexnettheim/cathill). Commit locally;
-  retry `git push -u origin claude/gracious-hypatia-rm95qk` each check-in.
+- git push works again (since ~04:30 UTC). Push after each verified commit.
 
 ## Backlog (update as you go)
 - [x] Bridge + route maths + tests; e2e data-path test (10 checks pass)
 - [x] Auuki weight→speed-model fix; Parcel core pin
-- [ ] Real features from Overture Maps → Overpass-format JSON → pack (buildings with height/floors/roof,
+- [x] Real features from Overture Maps → Overpass-format JSON → pack (buildings with height/floors/roof,
       land cover, water, roads incl. bridges)
-- [ ] CC0 assets: PBR textures (grass, forest floor, rock, asphalt, snow), tree models/impostors, rider
-- [ ] Split `world.js` into modules (terrain, vegetation, buildings, road, rider, sky, hud)
+- [x] CC0 assets (assets/LICENSES.md): PBR textures (grass, forest floor, rock, asphalt, snow), tree models/impostors, rider
+- [x] Split `world.js` into modules (terrain, vegetation, buildings, road, rider, sky, hud)
 - [ ] BeamNG-style buildings: proper roofs (gabled/hipped from footprint), facade textures with
       windows, alpine chalet materials, LOD/merging per chunk
 - [ ] Terrain: textured splatting + triplanar rock, better far-field (z12 backdrop), atmosphere/haze
 - [ ] Performance budget pass for MacBook (LOD distances, instancing, shadow cascade near rider)
-- [ ] SIM-mode polish: optional trainer-difficulty scaling for grade sent in SIM; descent handling
+- [~] SIM road feel: bridge supports requestMode + difficulty (tested); HUD buttons still to wire
+- [x] Real-hardware checklist: docs/world-hardware-test.md
 - [ ] Real-hardware checklist for the owner (KICKR Core ERG workout, then SIM free ride)
 
 ## Log
 - 2026-11-29 03:20 UTC — world integrated, e2e passing, first commit (local only; push blocked).
+- 04:40 UTC — Overture features (3.5k buildings), CC0 assets, module split, startup-state fix; pushed.
+- 04:45 UTC — launched parallel graphics agents in worktrees: terrain/road, buildings, vegetation/rider.
