@@ -338,15 +338,28 @@ async function main() {
   // 5. near terrain with the road bench carved in
   const nN = near.nx * near.nz, HN = new Float32Array(nN);
   for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) HN[j * near.nx + i] = hNear(near.x0 + i * NEAR_SP, near.z0 + j * NEAR_SP);
-  const dNear = new Float32Array(nN).fill(1e9), yNear = new Float32Array(nN), cap = new Float32Array(nN).fill(1e9);
+  const dNear = new Float32Array(nN).fill(1e9), yNear = new Float32Array(nN), cap = new Float32Array(nN).fill(1e9), kNear = new Int32Array(nN);
   const RAD = 45, rc = Math.ceil(RAD / NEAR_SP);
   for (let k = 0; k < R.n; k++) {
     const ci = Math.round((R.X[k] - near.x0) / NEAR_SP), cj = Math.round((R.Z[k] - near.z0) / NEAR_SP);
     for (let b = -rc; b <= rc; b++) for (let a = -rc; a <= rc; a++) {
       const i = ci + a, j = cj + b; if (i < 0 || j < 0 || i >= near.nx || j >= near.nz) continue;
       const q = j * near.nx + i, d = Math.hypot(near.x0 + i * NEAR_SP - R.X[k], near.z0 + j * NEAR_SP - R.Z[k]);
-      if (d < dNear[q]) { dNear[q] = d; yNear[q] = Ys[k]; }
+      if (d < dNear[q]) { dNear[q] = d; yNear[q] = Ys[k]; kNear[q] = k; }
       if (d < 42 && !structure[k]) cap[q] = Math.min(cap[q], Ys[k] - 0.6 + Math.max(0, d - 8) * 0.3);
+    }
+  }
+  // Very tight hairpins (the Stelvio's legs can be < 10 m apart): a cell on one leg's bench must not
+  // stand above another leg's road, or it buries it. Record the lowest other leg within 8 m.
+  const otherY = new Float32Array(nN).fill(1e9), rc2 = Math.ceil(8 / NEAR_SP);
+  for (let k = 0; k < R.n; k++) {
+    if (structure[k]) continue;
+    const ci = Math.round((R.X[k] - near.x0) / NEAR_SP), cj = Math.round((R.Z[k] - near.z0) / NEAR_SP);
+    for (let b = -rc2; b <= rc2; b++) for (let a = -rc2; a <= rc2; a++) {
+      const i = ci + a, j = cj + b; if (i < 0 || j < 0 || i >= near.nx || j >= near.nz) continue;
+      const q = j * near.nx + i;
+      if (Math.abs(k - kNear[q]) * STEP < 40 || Ys[k] >= otherY[q]) continue;
+      if (Math.hypot(near.x0 + i * NEAR_SP - R.X[k], near.z0 + j * NEAR_SP - R.Z[k]) < 8) otherY[q] = Ys[k];
     }
   }
   for (let q = 0; q < nN; q++) {
@@ -355,6 +368,7 @@ async function main() {
     // Inside a road's own bench the road wins; further out, stay below a 30 % cut from every nearby
     // branch so stacked hairpins don't bury each other (a retaining wall appears between them).
     if (dNear[q] > 9) h = Math.min(h, cap[q]); else if (dNear[q] <= 5.5) h = yNear[q] - 0.3;
+    if (otherY[q] < h + 0.3) h = otherY[q] - 0.3;
     HN[q] = h;
   }
 
