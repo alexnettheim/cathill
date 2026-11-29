@@ -8,8 +8,29 @@ import * as THREE from 'three';
 import { clamp, lerp } from './route.js';
 import { hash2, SUN_DIR } from './util.js';
 import { ROUTE_LIST } from './catalog.js';
+import { WORLD_TIME } from './sky.js';
 
 // ───────────────────────── textures ─────────────────────────
+let detailCache = null;
+export function sharedDetailTexture() { return detailCache || (detailCache = detailTexture()); }
+
+// Cheap water: rippled normal from two drifting detail-noise lookups, sky-coloured Fresnel sheen
+// and a sun glint, added after lighting. Shared by the terrain's water class and river ribbons.
+export const WATER_GLSL = `
+vec3 waterShade(vec3 lit, vec3 P, float t, sampler2D det, float amount, float foam) {
+    vec2 n1 = texture2D(det, P.xz / 37.0 + vec2(t * 0.011, t * 0.006)).rg;
+    vec2 n2 = texture2D(det, P.xz / 9.0 - vec2(t * 0.019, -t * 0.014)).gb;
+    vec2 g = (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.22;
+    vec3 n = normalize(vec3(g.x, 1.0, g.y));
+    vec3 V = normalize(cameraPosition - P);
+    float fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
+    vec3 R = reflect(-V, n);
+    float glint = pow(max(dot(R, vec3(${SUN_DIR.x.toFixed(4)}, ${SUN_DIR.y.toFixed(4)}, ${SUN_DIR.z.toFixed(4)})), 0.0), 180.0) * 5.0;
+    vec3 c = mix(lit, vec3(0.50, 0.66, 0.90), fres * 0.85) + glint * vec3(1.0, 0.95, 0.85);
+    c = mix(c, vec3(0.80, 0.84, 0.86), foam * (0.55 + 0.45 * n2.x));
+    return mix(lit, c, amount);
+}`;
+
 export function detailTexture() {    // tileable value noise at three frequencies (r, g, b)
     const N = 256, data = new Uint8Array(N * N * 4);
     const tile = (x, y, f) => {   // periodic value noise
@@ -37,6 +58,8 @@ const GROUND = [
     { name: 'snow', albedo: new URL('./assets/textures/snow/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/snow/normal.jpg', import.meta.url), arm: new URL('./assets/textures/snow/arm.jpg', import.meta.url) },
     { name: 'gravel_edge', albedo: new URL('./assets/textures/gravel_edge/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/gravel_edge/normal.jpg', import.meta.url), arm: new URL('./assets/textures/gravel_edge/arm.jpg', import.meta.url) },
     { name: 'rock', albedo: new URL('./assets/textures/rock/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/rock/normal.jpg', import.meta.url), arm: new URL('./assets/textures/rock/arm.jpg', import.meta.url) },
+    // layer 6: retaining walls on the cut/fill faces next to the road (512 px source, upsampled)
+    { name: 'stone_wall', albedo: new URL('./assets/textures/stone_wall/albedo.jpg', import.meta.url), normal: new URL('./assets/textures/stone_wall/normal.jpg', import.meta.url), arm: new URL('./assets/textures/stone_wall/arm.jpg', import.meta.url) },
 ];
 const TEX = 1024;
 
@@ -149,16 +172,17 @@ export function terrainMaterial(grid, lcTex, detail, ground, level = 'high', gra
         Object.assign(sh.uniforms, {
             uLc0: { value: lcTex[0] }, uLc1: { value: lcTex[1] }, uDetail: { value: detail },
             uAlb: { value: ground.albedo }, uNor: { value: ground.normal },
-            uRockGain: { value: grade.rock || new THREE.Vector3(1, 1, 1) }, uScreeGain: { value: grade.scree || new THREE.Vector3(1, 1, 1) }, uSnowLine: { value: grade.snowline ?? 3050 },
+            uRockGain: { value: grade.rock || new THREE.Vector3(1, 1, 1) }, uScreeGain: { value: grade.scree || new THREE.Vector3(1, 1, 1) }, uSnowLine: { value: grade.snowline ?? 3050 }, uTime: WORLD_TIME,
             uGrid: { value: new THREE.Vector4(grid.x0, grid.z0, 1 / ((grid.nx - 1) * grid.sp), 1 / ((grid.nz - 1) * grid.sp)) },
             uTexel: { value: new THREE.Vector2(0.5 / grid.nx, 0.5 / grid.nz) },
         });
         sh.vertexShader = sh.vertexShader
-            .replace('#include <common>', '#include <common>\nattribute vec2 aLight;\nvarying vec3 vWPos;\nvarying vec3 vWNormal;\nvarying vec2 vLight;')
+            .replace('#include <common>', '#include <common>\nattribute vec3 aLight;\nvarying vec3 vWPos;\nvarying vec3 vWNormal;\nvarying vec3 vLight;')
             .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNormal = normalize(mat3(modelMatrix) * objectNormal);\nvLight = aLight;');
         sh.fragmentShader = sh.fragmentShader
             .replace('#include <common>', `#include <common>
-varying vec3 vWPos; varying vec3 vWNormal; varying vec2 vLight;
+varying vec3 vWPos; varying vec3 vWNormal; varying vec3 vLight; uniform float uTime;
+${WATER_GLSL}
 uniform sampler2D uLc0; uniform sampler2D uLc1; uniform sampler2D uDetail; uniform vec4 uGrid; uniform vec2 uTexel;
 uniform sampler2DArray uAlb; uniform sampler2DArray uNor; uniform vec3 uRockGain; uniform vec3 uScreeGain; uniform float uSnowLine;
 vec3 srgbToLin(vec3 c) { return pow(c, vec3(2.2)); }
@@ -177,11 +201,11 @@ float up = N.y;
 float midSteep = smoothstep(0.90, 0.78, up + (nz.g - 0.5) * 0.12);
 float alpineZ = smoothstep(1900.0, 2500.0, alt + (nz.r - 0.5) * 300.0);
 float wSnow = lb.b + smoothstep(uSnowLine - 150.0, uSnowLine + 150.0, alt + nz.r * 250.0) * smoothstep(0.55, 0.8, up) * 2.0;
-float wl0 = (la.r + lb.g + lb.a + lb.r * 0.55) * (1.0 - 0.6 * alpineZ);
+float wl0 = (la.r + lb.g + lb.a + lb.r * 0.6) * (1.0 - 0.6 * alpineZ);
 float wl1 = la.g;
 float wl2 = la.b + la.a * 0.6 + midSteep * smoothstep(1250.0, 1900.0, alt) * 0.7 + (la.r + lb.a) * alpineZ * 0.6;
 float wl3 = wSnow;
-float wl4 = lb.r * 0.8;
+float wl4 = lb.r * 0.5;   // urban ground: mostly lawn, gravel shows through (and is never the only layer on Low)
 // top two layers, unrolled with scalar compares (no dynamically indexed arrays)
 float i1 = 0.0, w1 = wl0, i2 = 1.0, w2 = wl1;
 if (w2 > w1) { i1 = 1.0; i2 = 0.0; w1 = wl1; w2 = wl0; }
@@ -257,8 +281,31 @@ if (wRock > 0.003) {
 #endif
 }
 
+// ── retaining walls: very steep cut/fill faces within ~25 m of the road ──
+float wWall = (1.0 - smoothstep(17.0, 26.0, vLight.z)) * smoothstep(0.60, 0.46, up) * (1.0 - la.a);
+if (wWall > 0.003) {
+    vec2 wbw = pow(abs(N.zx), vec2(6.0)); wbw /= max(wbw.x + wbw.y, 1e-4);
+    float wsz = N.z >= 0.0 ? 1.0 : -1.0, wsx = N.x >= 0.0 ? 1.0 : -1.0;
+    vec2 wz = vec2(vWPos.x * wsz, -vWPos.y) / 3.2, wx = vec2(-vWPos.z * wsx, -vWPos.y) / 3.2;
+    vec4 wc = texture(uAlb, vec3(wz, 6.0)) * wbw.x + texture(uAlb, vec3(wx, 6.0)) * wbw.y;
+    vec3 wallCol = wc.rgb * vec3(1.05, 1.03, 1.0) * (0.9 + 0.2 * nz.b);
+    float wb = smoothstep(0.15, 0.6, wWall);
+    // lighter concrete capping along the wall's edge, where it rolls over into the slope
+    float cap = smoothstep(0.35, 0.5, wb) * (1.0 - smoothstep(0.5, 0.65, wb));
+    col = mix(col, wallCol, wb);
+    col = mix(col, srgbToLin(vec3(0.66, 0.65, 0.62)), cap * 0.8);
+    aoTex = mix(aoTex, mix(wc.a, 1.0, smoothstep(30.0, 300.0, dist)), wb);
+    if (nk > 0.0) {
+        vec2 nzs = texture(uNor, vec3(wz, 6.0)).xy * 2.0 - 1.0;
+        vec2 nxs = texture(uNor, vec3(wx, 6.0)).xy * 2.0 - 1.0;
+        vec3 pz = vec3(wsz, 0.0, 0.0) * nzs.x + vec3(0.0, 1.0, 0.0) * nzs.y;
+        vec3 px = vec3(0.0, 0.0, -wsx) * nxs.x + vec3(0.0, 1.0, 0.0) * nxs.y;
+        nW = normalize(mix(nW, normalize(N + (pz * wbw.x + px * wbw.y) * 1.3 * nk), wb));
+    }
+}
+
 // ── water and macro variation ──
-col = mix(col, srgbToLin(vec3(0.24, 0.36, 0.42)), la.a * 0.8);
+col = mix(col, srgbToLin(vec3(0.07, 0.17, 0.19)), la.a * 0.9);
 nW = normalize(mix(nW, N, la.a));
 col *= 0.9 + 0.2 * nz.b * (1.0 - smoothstep(100.0, 900.0, dist)) + 0.12 * (nz.g - 0.5);
 vec4 diffuseColor = vec4(col, opacity);`)
@@ -267,22 +314,24 @@ vec4 diffuseColor = vec4(col, opacity);`)
 // sky visibility darkens creases and valley floors; ridges cast their shadow over the valley
 reflectedLight.indirectDiffuse *= mix(0.55, 1.05, vLight.x) * (0.7 + 0.3 * aoTex);
 reflectedLight.directDiffuse *= mix(0.2, 1.0, vLight.y) * (0.85 + 0.15 * aoTex);
-#include <aomap_fragment>`);
+#include <aomap_fragment>`)
+            .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+                'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;\nif (la.a > 0.02) outgoingLight = waterShade(outgoingLight, vWPos, uTime, uDetail, smoothstep(0.1, 0.6, la.a) * (1.0 - smoothstep(1500.0, 6000.0, dist)), 0.0);');
     };
-    m.customProgramCacheKey = () => `cathill-terrain-v3-${m.defines.TERRAIN_Q}`;
+    m.customProgramCacheKey = () => `cathill-terrain-v4-${m.defines.TERRAIN_Q}`;
     setTerrainQuality(m, level);
     return m;
 }
 
 // Grid → geometry for a rectangular window [i0..i1]×[j0..j1] at a stride, with an edge skirt.
-export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8, light = null, heightAt = null) {
+export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8, light = null, heightAt = null, roadDist = null) {
     const nx = Math.floor((i1 - i0) / stride) + 1, nz = Math.floor((j1 - j0) / stride) + 1;
     const pos = [], nor = [], idx = [], lit = [];
     const vert = (i, j, drop) => {
         const q = j * G.nx + i, x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, y = (heightAt ? heightAt(i, j) : G.h[q]) - drop;
         pos.push(x - cx, y, z - cz);
         const n = normalsFrom(i, j); nor.push(n[0], n[1], n[2]);
-        if (light) lit.push(light[q * 2], light[q * 2 + 1]); else lit.push(1, 1);
+        if (light) lit.push(light[q * 2], light[q * 2 + 1], roadDist ? roadDist[q] : 99); else lit.push(1, 1, 99);
     };
     for (let b = 0; b < nz; b++) for (let a = 0; a < nx; a++) vert(Math.min(i0 + a * stride, i1), Math.min(j0 + b * stride, j1), 0);
     for (let b = 0; b < nz - 1; b++) for (let a = 0; a < nx - 1; a++) {
@@ -304,7 +353,7 @@ export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, ski
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.setAttribute('aLight', new THREE.Float32BufferAttribute(lit, 2));
+    g.setAttribute('aLight', new THREE.Float32BufferAttribute(lit, 3));
     g.setIndex(idx);
     g.computeBoundingSphere();
     return g;
@@ -321,13 +370,14 @@ export function gridNormals(G) {
 // Adds the far backdrop and the near corridor (64-cell chunks, three LOD strides) to ctx.scene.
 // ctx.ground is the texture set from loadGroundTextures().
 export function buildTerrain({ scene, pack, meta, routeId, route, near, far, ground, qualityLevel = 'high', onQuality }) {
-    const detail = detailTexture();
+    const detail = sharedDetailTexture();
     const grade = paletteGrade(meta?.palette || ROUTE_LIST.find(r => r.id === routeId)?.palette);
     const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground, qualityLevel, grade);
     const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground, qualityLevel, grade);
     onQuality?.push(level => { setTerrainQuality(farMat, level); setTerrainQuality(nearMat, level); });
     const hAt = (x, z) => near.contains(x, z, near.sp) ? near.at(x, z) : far.at(x, z);
     const nearLight = horizonLight(near, hAt, 4096);
+    const nearRoadD = roadDistance(near, route, 32);
     const farLight = horizonLight(far, (x, z) => far.at(x, z), 6400);
     {   // far backdrop, sunk under the detailed corridor
         const fh = { ...far, h: Float32Array.from(far.h) };
@@ -365,7 +415,7 @@ export function buildTerrain({ scene, pack, meta, routeId, route, near, far, gro
         const cy = hs / hn;
         const lod = new THREE.LOD(); lod.position.set(cx, cy, cz);
         [[1, 0], [2, 900], [4, 2400]].forEach(([stride, dist]) => {
-            const g = gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight, stride > 1 ? benchSafe(stride) : null);
+            const g = gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight, stride > 1 ? benchSafe(stride) : null, nearRoadD);
             g.translate(0, -cy, 0);
             const m = new THREE.Mesh(g, nearMat);
             m.receiveShadow = true; lod.addLevel(m, dist);
@@ -387,6 +437,19 @@ export function paletteGrade(palette) {
     }
     if (Number.isFinite(palette?.snowline)) out.snowline = palette.snowline;   // m, late-summer snow line (default 3050)
     return out;
+}
+
+// Distance (m) from each grid vertex to the road centreline, capped at r.
+export function roadDistance(G, route, r) {
+    const d = new Float32Array(G.nx * G.nz).fill(r), rc = Math.ceil(r / G.sp);
+    for (let k = 0; k < route.N; k += 2) {
+        const fx = (route.X[k] - G.x0) / G.sp, fz = (route.Z[k] - G.z0) / G.sp, ci = Math.round(fx), cj = Math.round(fz);
+        for (let j = Math.max(0, cj - rc); j <= Math.min(G.nz - 1, cj + rc); j++)
+            for (let i = Math.max(0, ci - rc); i <= Math.min(G.nx - 1, ci + rc); i++) {
+                const q = j * G.nx + i, v = Math.hypot(i - fx, j - fz) * G.sp; if (v < d[q]) d[q] = v;
+            }
+    }
+    return d;
 }
 
 // Grid cells within r metres of the road centreline.

@@ -11,6 +11,43 @@ import { SUN_DIR, srgb } from './util.js';
 const H_BASE = 700.0;     // m, valley floor altitude where the haze is densest
 const H_SCALE = 650.0;    // m, haze scale height
 let fogPatched = false;
+
+// Seconds since load, shared by every animated material (water ripples, cloud drift). The sky dome
+// updates it in its onBeforeRender, so it ticks exactly once per rendered frame.
+export const WORLD_TIME = { value: 0 };
+
+// Fair-weather cumulus painted into the sky shader: fbm value noise on a plane ~2 km up,
+// thresholded into soft puffs, lit on the sun side with grey bases, drifting slowly. No extra draw.
+const CLOUD_GLSL = `
+uniform float uCloudTime;
+float cHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float cNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float cFbm(vec2 p) { float s = 0.0, a = 0.5; for (int k = 0; k < 5; k++) { s += a * cNoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+`;
+function addClouds(sky) {
+    const m = sky.material;
+    m.uniforms.uCloudTime = WORLD_TIME;
+    m.fragmentShader = m.fragmentShader
+        .replace('varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition;\n' + CLOUD_GLSL)
+        .replace('gl_FragColor = vec4( retColor, 1.0 );', `
+            if (direction.y > 0.02) {
+                vec2 cp = direction.xz / (direction.y + 0.12) * 1.6 + vec2(uCloudTime * 0.004, uCloudTime * 0.0015);
+                float shape = cFbm(cp) + 0.35 * cFbm(cp * 3.1 + 5.0) - 0.68;     // scattered puffs, roughly a fifth of the sky
+                float cov = smoothstep(0.0, 0.22, shape) * smoothstep(0.02, 0.18, direction.y);
+                float thick = smoothstep(0.0, 0.5, shape);
+                float sunSide = 0.5 + 0.5 * dot(normalize(direction.xz + 1e-4), normalize(vSunDirection.xz + 1e-4));
+                vec3 lit = vec3(1.0, 0.98, 0.95) * (0.95 + 0.25 * sunSide);
+                vec3 base = vec3(0.66, 0.70, 0.78);
+                vec3 cloud = mix(lit, base, thick * (0.75 - 0.35 * sunSide));
+                // clouds a touch brighter than the sky behind them, whatever its brightness
+                retColor = mix(retColor, cloud * (dot(retColor, vec3(0.3, 0.55, 0.15)) * 1.3 + 0.08), cov * 0.95);
+            }
+            gl_FragColor = vec4( retColor, 1.0 );`);
+    sky.onBeforeRender = () => { WORLD_TIME.value = performance.now() / 1000; };
+}
 function patchFog() {
     if (fogPatched) return; fogPatched = true;
     const S = SUN_DIR, C = THREE.ShaderChunk;
@@ -73,6 +110,7 @@ export function createStage(root) {
     sky.material.uniforms.turbidity.value = 5.5; sky.material.uniforms.rayleigh.value = 1.4;
     sky.material.uniforms.mieCoefficient.value = 0.004; sky.material.uniforms.mieDirectionalG.value = 0.82;
     sky.material.uniforms.sunPosition.value.copy(SUN_DIR);
+    addClouds(sky);
     scene.add(sky);
 
     // sky fill from above, warm bounce from the ground; shaded slopes keep ~40 % of sunlit radiance
