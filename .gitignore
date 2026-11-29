@@ -5,3 +5,4 @@ test-block.zip
 test-workout.zwo
 .DS_Store
 scripts/.cache/
+.claude/worktrees/
