@@ -28,6 +28,7 @@ function init() {
     const settings = loadSettings();
     const params = new URLSearchParams(location.search);
     if (params.has('world')) settings.enabled = params.get('world') !== '0';
+    if (window.CATHILL_WORLD_ON === true) settings.enabled = true;
     try { if (applyHandoffRoute(settings, localStorage.getItem(HANDOFF_KEY))) saveSettings(settings); } catch (_) { /* storage blocked */ }
     if (!isRouteId(settings.route)) settings.route = DEFAULT_ROUTE;
 
@@ -61,7 +62,8 @@ function init() {
         if (db.position_lat || db.position_long) send('course:position', { position_lat: 0, position_long: 0 });
     }
     const mount = () => import('./world.js').then(m => {
-        const devSim = params.has('world-sim') && !devSimStarted; devSimStarted ||= devSim;
+        // ?world-sim, or a page-level flag for previews where a URL can't carry a query string
+        const devSim = (params.has('world-sim') || window.CATHILL_WORLD_SIM === true) && !devSimStarted; devSimStarted ||= devSim;
         return m.mountWorld({
             root, hud, settings, initialDb: () => latestDb, devSim, initialRoadFeel: carryRoadFeel,
             onSettings: patch => { Object.assign(settings, patch); saveSettings(settings); },
