@@ -6,7 +6,9 @@ export const DEFAULT_ROUTE = 'alpe-dhuez';
 
 export const ROUTE_LIST = [
     { id: 'alpe-dhuez', name: "Alpe d'Huez" },
-    { id: 'mont-ventoux', name: 'Mont Ventoux' },
+    // palette (optional, sRGB 0-255): mean colour the terrain's rock and scree photos are graded to;
+    // a pack's meta.palette overrides it. Ventoux's bare summit is pale limestone scree.
+    { id: 'mont-ventoux', name: 'Mont Ventoux', palette: { rock: [196, 194, 186], scree: [212, 210, 202] } },
     { id: 'stelvio', name: 'Passo dello Stelvio' },
 ];
 

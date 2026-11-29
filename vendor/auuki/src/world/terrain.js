@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { clamp, lerp } from './route.js';
 import { hash2, SUN_DIR } from './util.js';
+import { ROUTE_LIST } from './catalog.js';
 
 // ───────────────────────── textures ─────────────────────────
 export function detailTexture() {    // tileable value noise at three frequencies (r, g, b)
@@ -142,12 +143,13 @@ export function setTerrainQuality(m, level) {
     if (m.defines && m.defines.TERRAIN_Q === q) return;
     m.defines = d; m.needsUpdate = true;
 }
-export function terrainMaterial(grid, lcTex, detail, ground, level = 'high') {
+export function terrainMaterial(grid, lcTex, detail, ground, level = 'high', grade = {}) {
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff });
     m.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, {
             uLc0: { value: lcTex[0] }, uLc1: { value: lcTex[1] }, uDetail: { value: detail },
             uAlb: { value: ground.albedo }, uNor: { value: ground.normal },
+            uRockGain: { value: grade.rock || new THREE.Vector3(1, 1, 1) }, uScreeGain: { value: grade.scree || new THREE.Vector3(1, 1, 1) }, uSnowLine: { value: grade.snowline ?? 3050 },
             uGrid: { value: new THREE.Vector4(grid.x0, grid.z0, 1 / ((grid.nx - 1) * grid.sp), 1 / ((grid.nz - 1) * grid.sp)) },
             uTexel: { value: new THREE.Vector2(0.5 / grid.nx, 0.5 / grid.nz) },
         });
@@ -158,7 +160,7 @@ export function terrainMaterial(grid, lcTex, detail, ground, level = 'high') {
             .replace('#include <common>', `#include <common>
 varying vec3 vWPos; varying vec3 vWNormal; varying vec2 vLight;
 uniform sampler2D uLc0; uniform sampler2D uLc1; uniform sampler2D uDetail; uniform vec4 uGrid; uniform vec2 uTexel;
-uniform sampler2DArray uAlb; uniform sampler2DArray uNor;
+uniform sampler2DArray uAlb; uniform sampler2DArray uNor; uniform vec3 uRockGain; uniform vec3 uScreeGain; uniform float uSnowLine;
 vec3 srgbToLin(vec3 c) { return pow(c, vec3(2.2)); }
 float lum(vec3 c) { return dot(c, vec3(0.3, 0.55, 0.15)); }`)
             .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
@@ -174,7 +176,7 @@ float up = N.y;
 // ── base ground weights: 0 grass, 1 forest floor, 2 scree, 3 snow, 4 gravel ──
 float midSteep = smoothstep(0.90, 0.78, up + (nz.g - 0.5) * 0.12);
 float alpineZ = smoothstep(1900.0, 2500.0, alt + (nz.r - 0.5) * 300.0);
-float wSnow = lb.b + smoothstep(2650.0, 2900.0, alt + nz.r * 250.0) * smoothstep(0.55, 0.8, up) * 2.0;
+float wSnow = lb.b + smoothstep(uSnowLine - 150.0, uSnowLine + 150.0, alt + nz.r * 250.0) * smoothstep(0.55, 0.8, up) * 2.0;
 float wl0 = (la.r + lb.g + lb.a + lb.r * 0.55) * (1.0 - 0.6 * alpineZ);
 float wl1 = la.g;
 float wl2 = la.b + la.a * 0.6 + midSteep * smoothstep(1250.0, 1900.0, alt) * 0.7 + (la.r + lb.a) * alpineZ * 0.6;
@@ -209,7 +211,7 @@ float bs = max(b1 + b2, 1e-4); b1 /= bs; b2 /= bs;
 // per-layer tints: lusher valley grass, drier alpine meadow, shaded forest floor fading to canopy
 float farm = lb.g / max(la.r + lb.g + lb.a, 1e-3);
 vec3 tGrass = mix(mix(vec3(0.74, 1.04, 0.92), vec3(0.95, 1.02, 0.70), farm), vec3(1.05, 0.98, 0.72), alpineZ) * (0.86 + 0.28 * nz.r);
-vec3 tScree = vec3(0.98, 0.96, 0.92) * (0.9 + 0.2 * nz.g);
+vec3 tScree = vec3(0.98, 0.96, 0.92) * (0.9 + 0.2 * nz.g) * uScreeGain;
 #define TINT(I) (I < 0.5 ? tGrass : I < 1.5 ? vec3(0.30, 0.42, 0.24) : I < 2.5 ? tScree : I < 3.5 ? vec3(1.06, 1.08, 1.12) : vec3(0.86, 0.87, 0.88))
 vec3 col = c1 * TINT(i1) * b1 + c2 * TINT(i2) * b2;
 float canopy = (float(i1 == 1.0) * b1 + float(i2 == 1.0) * b2) * smoothstep(120.0, 1800.0, dist);
@@ -239,7 +241,7 @@ if (wRock > 0.003) {
 #else
     vec4 rc = texture(uAlb, vec3(vWPos.xz / ${ROCK_SCALE.toFixed(1)}, 5.0));   // Low: plain top-down rock
 #endif
-    vec3 rockCol = rc.rgb * mix(vec3(0.95, 0.93, 0.90), vec3(1.08, 1.04, 0.98), nz.g) * (0.8 + 0.4 * nz.r);
+    vec3 rockCol = rc.rgb * uRockGain * mix(vec3(0.95, 0.93, 0.90), vec3(1.08, 1.04, 0.98), nz.g) * (0.8 + 0.4 * nz.r);
     // rock breaks through in its darker cracks first
     float rb = smoothstep(0.0, 1.0, clamp(wRock * 1.6 - 0.3 + (0.5 - rc.a) * 0.6, 0.0, 1.0));
     col = mix(col, rockCol, rb);
@@ -273,11 +275,11 @@ reflectedLight.directDiffuse *= mix(0.2, 1.0, vLight.y) * (0.85 + 0.15 * aoTex);
 }
 
 // Grid → geometry for a rectangular window [i0..i1]×[j0..j1] at a stride, with an edge skirt.
-export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8, light = null) {
+export function gridGeometry(G, i0, j0, i1, j1, stride, normalsFrom, cx, cz, skirt = 8, light = null, heightAt = null) {
     const nx = Math.floor((i1 - i0) / stride) + 1, nz = Math.floor((j1 - j0) / stride) + 1;
     const pos = [], nor = [], idx = [], lit = [];
     const vert = (i, j, drop) => {
-        const q = j * G.nx + i, x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, y = G.h[q] - drop;
+        const q = j * G.nx + i, x = G.x0 + i * G.sp, z = G.z0 + j * G.sp, y = (heightAt ? heightAt(i, j) : G.h[q]) - drop;
         pos.push(x - cx, y, z - cz);
         const n = normalsFrom(i, j); nor.push(n[0], n[1], n[2]);
         if (light) lit.push(light[q * 2], light[q * 2 + 1]); else lit.push(1, 1);
@@ -318,10 +320,11 @@ export function gridNormals(G) {
 
 // Adds the far backdrop and the near corridor (64-cell chunks, three LOD strides) to ctx.scene.
 // ctx.ground is the texture set from loadGroundTextures().
-export function buildTerrain({ scene, pack, near, far, ground, qualityLevel = 'high', onQuality }) {
+export function buildTerrain({ scene, pack, meta, routeId, route, near, far, ground, qualityLevel = 'high', onQuality }) {
     const detail = detailTexture();
-    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground, qualityLevel);
-    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground, qualityLevel);
+    const grade = paletteGrade(meta?.palette || ROUTE_LIST.find(r => r.id === routeId)?.palette);
+    const farMat = terrainMaterial(far, landcoverTextures(pack.data.farLC, far.nx, far.nz), detail, ground, qualityLevel, grade);
+    const nearMat = terrainMaterial(near, landcoverTextures(pack.data.nearLC, near.nx, near.nz), detail, ground, qualityLevel, grade);
     onQuality?.push(level => { setTerrainQuality(farMat, level); setTerrainQuality(nearMat, level); });
     const hAt = (x, z) => near.contains(x, z, near.sp) ? near.at(x, z) : far.at(x, z);
     const nearLight = horizonLight(near, hAt, 4096);
@@ -337,18 +340,57 @@ export function buildTerrain({ scene, pack, near, far, ground, qualityLevel = 'h
         const m = new THREE.Mesh(g, farMat); m.receiveShadow = true; m.renderOrder = 1; scene.add(m);
     }
     const CH = 64, nearNormals = gridNormals(near);
+    // Coarse LOD strides interpolate across the bench carved for the road and can rise above it.
+    // Near the road a coarse vertex takes the lowest fine sample within ±stride cells, so every
+    // coarse triangle stays at or below the fine surface (and so below the road) there.
+    const benchSafe = stride => {
+        const mask = roadMask(near, route, 15 + stride * near.sp * 1.5);
+        return (i, j) => {
+            if (!mask[j * near.nx + i]) return near.h[j * near.nx + i];
+            let m = Infinity;
+            for (let b = Math.max(0, j - stride); b <= Math.min(near.nz - 1, j + stride); b++)
+                for (let a = Math.max(0, i - stride); a <= Math.min(near.nx - 1, i + stride); a++) m = Math.min(m, near.h[b * near.nx + a]);
+            return m;
+        };
+    };
     const chunks = [];
     for (let j0 = 0; j0 < near.nz - 1; j0 += CH) for (let i0 = 0; i0 < near.nx - 1; i0 += CH) {
         const i1 = Math.min(i0 + CH, near.nx - 1), j1 = Math.min(j0 + CH, near.nz - 1);
         const cx = near.x0 + (i0 + i1) / 2 * near.sp, cz = near.z0 + (j0 + j1) / 2 * near.sp;
         const lod = new THREE.LOD(); lod.position.set(cx, 0, cz);
         [[1, 0], [2, 900], [4, 2400]].forEach(([stride, dist]) => {
-            const m = new THREE.Mesh(gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight), nearMat);
+            const m = new THREE.Mesh(gridGeometry(near, i0, j0, i1, j1, stride, nearNormals, cx, cz, 6, nearLight, stride > 1 ? benchSafe(stride) : null), nearMat);
             m.receiveShadow = true; lod.addLevel(m, dist);
         });
         scene.add(lod); chunks.push({ lod, cx, cz });
     }
     return { chunks, sunAt: (x, z) => sampleLight(near, nearLight, x, z, 1) };
+}
+
+// Per-route grading of the rock and scree photos: linear gain that moves each photo's mean colour
+// to the palette's sRGB target (e.g. Ventoux's pale limestone). No palette → unchanged.
+const PHOTO_MEAN = { rock: [79, 77, 70], scree: [121, 113, 100] };   // sRGB means of the CC0 albedos
+const toLin = c => (c / 255) ** 2.2;
+export function paletteGrade(palette) {
+    const out = {};
+    for (const k of ['rock', 'scree']) {
+        const t = palette?.[k]; if (!Array.isArray(t) || t.length < 3) continue;
+        out[k] = new THREE.Vector3(...[0, 1, 2].map(c => clamp(toLin(t[c]) / toLin(PHOTO_MEAN[k][c]), 0.2, 10)));
+    }
+    if (Number.isFinite(palette?.snowline)) out.snowline = palette.snowline;   // m, late-summer snow line (default 3050)
+    return out;
+}
+
+// Grid cells within r metres of the road centreline.
+export function roadMask(G, route, r) {
+    const mask = new Uint8Array(G.nx * G.nz), rc = Math.ceil(r / G.sp), r2 = r * r;
+    for (let k = 0; k < route.N; k += 2) {
+        const fx = (route.X[k] - G.x0) / G.sp, fz = (route.Z[k] - G.z0) / G.sp, ci = Math.round(fx), cj = Math.round(fz);
+        for (let j = Math.max(0, cj - rc); j <= Math.min(G.nz - 1, cj + rc); j++)
+            for (let i = Math.max(0, ci - rc); i <= Math.min(G.nx - 1, ci + rc); i++)
+                if (((i - fx) ** 2 + (j - fz) ** 2) * G.sp * G.sp <= r2) mask[j * G.nx + i] = 1;
+    }
+    return mask;
 }
 
 function sampleLight(G, light, x, z, c) {

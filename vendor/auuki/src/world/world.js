@@ -65,7 +65,7 @@ export async function mountWorld({ root, hud, settings, onSettings, onRoute = nu
     // remembered so the next ride starts where the last one settled
     let qualityMode = ['auto', ...QUALITY_LEVELS].includes(settings.qualityMode) ? settings.qualityMode : 'auto';
     let level = qualityMode === 'auto' ? normLevel(settings.quality) : qualityMode;
-    const ctx = { THREE, scene, renderer, camera, sun, route, pack, meta, near, far, groundAt, nearestRoad, ground, quality: QUALITY[level], qualityLevel: level, onQuality: [] };
+    const ctx = { THREE, scene, renderer, camera, sun, routeId, route, pack, meta, near, far, groundAt, nearestRoad, ground, quality: QUALITY[level], qualityLevel: level, onQuality: [] };
 
     buildTerrain(ctx);
     buildRoad(ctx);

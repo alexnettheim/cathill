@@ -8,8 +8,8 @@ import { roadSurfaces, untile, ASPHALT_U0, ASPHALT_U1 } from './road.js';
 
 const SEG = 12;   // m, max spacing of draped vertices so the ribbon follows the ground between OSM nodes
 
-export function buildRibbons({ scene, renderer, meta, near, groundAt }) {
-    const ribbons = (list, mat, lift, maxW, tile, seg = SEG) => {
+export function buildRibbons({ scene, renderer, meta, near, groundAt, nearestRoad }) {
+    const ribbons = (list, mat, lift, maxW, tile, seg = SEG, skipRoute = false) => {
         const p = [], uv = [], ix = [];
         for (const r of list) {
             const src = r.p, w = Math.min(maxW, r.w) / 2; if (src.length < 4) continue;
@@ -20,6 +20,18 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt }) {
                 const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / seg));
                 for (let s = 1; s <= n; s++) pts.push(x0 + (x1 - x0) * s / n, z0 + (z1 - z0) * s / n);
             }
+            // OSM often also maps the climbed road itself: drop the parts lying on it, which would
+            // otherwise draw a second, darker strip over the road
+            const runs = [];
+            if (skipRoute && nearestRoad) {
+                let run = [];
+                for (let k = 0; k < pts.length; k += 2) {
+                    if (nearestRoad(pts[k], pts[k + 1], 6).i >= 0) { if (run.length >= 4) runs.push(run); run = []; }
+                    else run.push(pts[k], pts[k + 1]);
+                }
+                if (run.length >= 4) runs.push(run);
+            } else runs.push(pts);
+            for (const pts of runs) {
             const base = p.length / 3, n = pts.length / 2;
             let along = 0;
             for (let k = 0; k < n; k++) {
@@ -34,6 +46,7 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt }) {
                     uv.push(ASPHALT_U0 + (ASPHALT_U1 - ASPHALT_U0) * (sd + 1) / 2, along / tile);
                 }
                 if (k) { const q = base + (k - 1) * 2; ix.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
+            }
             }
         }
         if (!ix.length) return;
@@ -51,7 +64,7 @@ export function buildRibbons({ scene, renderer, meta, near, groundAt }) {
     const pathMat = new THREE.MeshLambertMaterial({ map: gravel.albedo, color: srgb(0xd8cdb4), ...po });
     pathMat.onBeforeCompile = untile;
     const inCorr = r => r.p.length >= 4 && near.contains(r.p[0], r.p[1]);
-    ribbons((meta.roads || []).filter(r => inCorr(r) && !r.t && !['path', 'footway', 'steps', 'bridleway', 'track'].includes(r.k)), roadMat, 0.12, 9, 4);
-    ribbons((meta.roads || []).filter(r => inCorr(r) && ['path', 'footway', 'track', 'bridleway'].includes(r.k)), pathMat, 0.1, 3, 3);
+    ribbons((meta.roads || []).filter(r => inCorr(r) && !r.t && !['path', 'footway', 'steps', 'bridleway', 'track'].includes(r.k)), roadMat, 0.12, 9, 4, SEG, true);
+    ribbons((meta.roads || []).filter(r => inCorr(r) && ['path', 'footway', 'track', 'bridleway'].includes(r.k)), pathMat, 0.1, 3, 3, SEG, true);
     ribbons((meta.rivers || []), new THREE.MeshLambertMaterial({ color: srgb(0x4f7f99), ...po }), 0.35, 20, 4, 1e9);   // rivers: OSM nodes only, as before
 }
