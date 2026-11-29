@@ -53,11 +53,12 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
 
     buildTerrain(ctx);
     buildRoad(ctx);
-    buildForests(ctx);
+    const forest = buildForests(ctx);
     const buildings = buildBuildings(ctx);
     buildRibbons(ctx);
 
-    const { group: rider, wheels, body, poseLegs } = createRider();
+    const riderApi = createRider();
+    const { group: rider, wheels, body, poseLegs } = riderApi;
     scene.add(rider);
 
     const ui = createHud({ hud, route, meta, settings, onSettings });
@@ -118,10 +119,12 @@ export async function mountWorld({ root, hud, settings, onSettings, devSim = fal
         lean = lerp(lean, leanT, 1 - Math.exp(-dt * 5)); rider.rotation.z = -lean;
         for (const w of wheels) w.rotation.x += smoothSpeed * dt / 0.335;
         crank += (st.running ? st.cadence : 0) / 60 * Math.PI * 2 * dt; poseLegs(crank);
+        riderApi.update(dt, { speed: smoothSpeed, cadence: st.cadence, power: st.power, grade: st.grade, lean, running: st.running });
         body.rotation.x = st.running && st.power > st.powerTarget * 1.15 && st.grade > 6 ? Math.sin(crank) * 0.03 : 0;
         rider.visible = ui.camera !== 'rider';
         sun.position.copy(p).addScaledVector(SUN_DIR, 400); sun.target.position.copy(p);
         updateCamera(dt, p, fwd);
+        forest.update(camera, dt);
         renderer.render(scene, camera);
 
         if (frames % 6 === 0) ui.update(st, s);
